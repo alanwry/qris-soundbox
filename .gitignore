@@ -11,11 +11,20 @@ build/
 *.ino.cpp
 *.tmp
 
-# Konfigurasi, kredensial lokal, & aturan asisten lokal
+# Skema partisi & kredensial lokal (tidak di-push ke remote)
+partitions.csv
 secrets.h
 *.local.h
 *.local.cpp
-GEMINI.md
+
+# File KiCad sementara, preview/lock, dan backup (hanya .kicad_sch, .kicad_pcb, .kicad_pro yang di-push)
+*.kicad_prl
+*.kicad_pcb-bak
+*.kicad_sch-bak
+*-backups/
+fp-info-cache
+*.lck
+~*.lck
 
 # Editor & IDE
 .vscode/

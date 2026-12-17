@@ -3,7 +3,7 @@
 Firmware ESP32 untuk perangkat **QRIS Sound Box** berbasis layar TFT 240×320, audio I2S (`MAX98357A`), dan integrasi **MQTT over TLS** ke server **QrisPay**. Perangkat mendukung tampilan **QRIS Dinamis** (di-generate langsung di ESP32 dari `qr_string`), pemutaran suara nominal transaksi dalam Bahasa Indonesia melalui LittleFS, serta web portal lokal untuk mengunggah gambar QR/logo statis dan file audio `.mp3`.
 
 > **Catatan Keamanan & Setup Kredensial:**
-> Kredensial MQTT (`MQTT_SERVER`, `MQTT_USER`, `MQTT_PASS`, `MQTT_CLIENT`) dipisahkan ke file `secrets.h` (diabaikan oleh `.gitignore`). Sebelum compile, salin [secrets.example.h](secrets.example.h) menjadi `secrets.h` dan isi kredensial Anda.
+> Kredensial MQTT (`MQTT_SERVER`, `MQTT_USER`, `MQTT_PASS`, `MQTT_CLIENT`) dipisahkan ke file `src/secrets.h` (diabaikan oleh `.gitignore`). Sebelum compile, salin [src/secrets.example.h](src/secrets.example.h) menjadi `src/secrets.h` dan isi kredensial Anda.
 
 ---
 
@@ -20,21 +20,20 @@ Firmware ESP32 untuk perangkat **QRIS Sound Box** berbasis layar TFT 240×320, a
 
 ## Struktur Proyek
 
-| File | Fungsi |
+| Folder / File | Fungsi |
 |---|---|
-| [Code.ino](Code.ino) | Entry point `setup()`, inisialisasi LittleFS/LCD/Audio/WiFi/MQTT, dan pembagian 4 task FreeRTOS |
-| [config.h](config.h) | Konfigurasi versi firmware (`V1.5.0`), topik MQTT, mapping pin GPIO, dan daftar file audio wajib |
-| [secrets.example.h](secrets.example.h) | Template kredensial broker MQTT (salin menjadi `secrets.h` yang tidak di-track Git) |
-| [mqtt_client.h](mqtt_client.h) / [mqtt_client.cpp](mqtt_client.cpp) | Koneksi MQTT TLS (ISRG Root X1 + X2), sinkronisasi NTP, subscribe topik dinamis, dan handler `qr`/`paid`/`expired` |
-| [lcd_control.h](lcd_control.h) / [lcd_control.cpp](lcd_control.cpp) | Rendering QRIS dinamis/statis (`TJpg_Decoder`) dan mesin state seluruh menu UI TFT 240×320 |
-| [qrcode_gen.h](qrcode_gen.h) / [qrcode_gen.cpp](qrcode_gen.cpp) | Encoder QR Code mandiri (ISO/IEC 18004, Byte mode, ECC Level L, Versi 1–20 hingga 858 byte) |
-| [audio_control.h](audio_control.h) / [audio_control.cpp](audio_control.cpp) | Engine I2S `MAX98357A`, antrean playlist thread-safe, dan algoritma terbilang nominal |
-| [button_control.h](button_control.h) / [button_control.cpp](button_control.cpp) | Pembacaan tombol fisik (`BACK`, `DOWN`, `UP`, `OK`) atau zona sentuh virtual, lengkap dengan fast-scroll & long-press |
-| [buzzer_control.h](buzzer_control.h) / [buzzer_control.cpp](buzzer_control.cpp) | Nada buzzer non-blocking (boot, upload, keybeep) dan blocking reset |
-| [led_control.h](led_control.h) / [led_control.cpp](led_control.cpp) | Indikator LED status sistem (`LED_RUN`), WiFi (`LED_NET`), dan aktivitas audio (`LED_DAT`) |
-| [web_server.h](web_server.h) / [web_server.cpp](web_server.cpp) | Web server HTTP on-demand (port `80`) untuk upload gambar QR/logo (auto-crop & resize 240×320) dan manajemen `.mp3` |
-| [partitions.csv](partitions.csv) | Skema partisi flash custom dengan ruang `littlefs` sebesar `0xCEB000` (~12.9 MB) |
-| [Integrasi ESP32 QrisPay.html](Integrasi%20ESP32%20QrisPay.html) | Catatan referensi integrasi broker QrisPay versi awal (mode statis) |
+| [hardware/](hardware/) | Desain skematik, PCB, dan proyek KiCad (`*.kicad_sch`, `*.kicad_pcb`, `*.kicad_pro`) |
+| [src/src.ino](src/src.ino) | Sketch utama Arduino IDE (`setup()`), inisialisasi LittleFS/LCD/Audio/WiFi/MQTT, dan 4 task FreeRTOS |
+| [src/config.h](src/config.h) | Konfigurasi versi firmware (`V1.5.0`), topik MQTT, mapping pin GPIO, dan daftar file audio wajib |
+| [src/secrets.example.h](src/secrets.example.h) | Template kredensial broker MQTT (salin menjadi `src/secrets.h` yang tidak di-track Git) |
+| [src/mqtt_client.h](src/mqtt_client.h) / [src/mqtt_client.cpp](src/mqtt_client.cpp) | Koneksi MQTT TLS (ISRG Root X1 + X2), sinkronisasi NTP, subscribe topik dinamis, dan handler `qr`/`paid`/`expired` |
+| [src/lcd_control.h](src/lcd_control.h) / [src/lcd_control.cpp](src/lcd_control.cpp) | Rendering QRIS dinamis/statis (`TJpg_Decoder`) dan mesin state seluruh menu UI TFT 240×320 |
+| [src/qrcode_gen.h](src/qrcode_gen.h) / [src/qrcode_gen.cpp](src/qrcode_gen.cpp) | Encoder QR Code mandiri (ISO/IEC 18004, Byte mode, ECC Level L, Versi 1–20 hingga 858 byte) |
+| [src/audio_control.h](src/audio_control.h) / [src/audio_control.cpp](src/audio_control.cpp) | Engine I2S `MAX98357A`, antrean playlist thread-safe, dan algoritma terbilang nominal |
+| [src/button_control.h](src/button_control.h) / [src/button_control.cpp](src/button_control.cpp) | Pembacaan tombol fisik (`BACK`, `DOWN`, `UP`, `OK`) atau zona sentuh virtual, lengkap dengan fast-scroll & long-press |
+| [src/buzzer_control.h](src/buzzer_control.h) / [src/buzzer_control.cpp](src/buzzer_control.cpp) | Nada buzzer non-blocking (boot, upload, keybeep) dan blocking reset |
+| [src/led_control.h](src/led_control.h) / [src/led_control.cpp](src/led_control.cpp) | Indikator LED status sistem (`LED_RUN`), WiFi (`LED_NET`), dan aktivitas audio (`LED_DAT`) |
+| [src/web_server.h](src/web_server.h) / [src/web_server.cpp](src/web_server.cpp) | Web server HTTP on-demand (port `80`) untuk upload gambar QR/logo (auto-crop & resize 240×320) dan manajemen `.mp3` |
 
 ---
 
@@ -49,7 +48,7 @@ Firmware ESP32 untuk perangkat **QRIS Sound Box** berbasis layar TFT 240×320, a
 
 ---
 
-## Mapping Pin Hardware ([config.h](config.h))
+## Mapping Pin Hardware ([src/config.h](src/config.h))
 
 | Komponen | Pin / Konstanta | GPIO | Keterangan |
 |---|---|---|---|
@@ -102,14 +101,15 @@ Sesuaikan file `User_Setup.h` pada folder library `TFT_eSPI` agar menggunakan dr
 ```
 > Jangan aktifkan `TFT_BL` di `User_Setup.h` karena backlight (`TFT_LED` GPIO 10) dikontrol via PWM di `lcd_control.cpp`.
 
-### 3. Partisi Flash
-Gunakan skema partisi pada [partitions.csv](partitions.csv) saat compile/upload (sesuaikan opsi *Partition Scheme* di Arduino IDE atau gunakan file `partitions.csv` proyek ini).
+### 3. Partisi Flash & Cara Buka di Arduino IDE
+- Buka file [src/src.ino](src/src.ino) di Arduino IDE.
+- Atur skema partisi flash dengan ruang LittleFS memadai (misalnya `partitions.csv` lokal dengan `littlefs` sebesar `0xCEB000` / ~12.9 MB) sebelum compile dan upload.
 
 ---
 
 ## Integrasi MQTT Dinamis (QrisPay)
 
-### 1. Parameter Koneksi ([config.h](config.h) & [mqtt_client.cpp](mqtt_client.cpp))
+### 1. Parameter Koneksi ([src/config.h](src/config.h) & [src/mqtt_client.cpp](src/mqtt_client.cpp))
 - **Protocol:** `mqtts` (MQTT over TLS)
 - **Host / Port:** `qris.insidestudio.id:8883`
 - **Sertifikat CA:** Let's Encrypt **ISRG Root X1** + **ISRG Root X2** (tertanam di `QRISPAY_CA_CERT`)
