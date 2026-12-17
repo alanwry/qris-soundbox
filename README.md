@@ -1,12 +1,31 @@
+<div align="center">
+
 # QRIS Sound Box (`FW V1.5.0`)
 
-![Platform](https://img.shields.io/badge/Platform-ESP32%20%2F%20Arduino-00979D?style=flat-square&logo=espressif)
-![Display](https://img.shields.io/badge/Display-TFT%20240x320%20ILI9341-2563EB?style=flat-square)
-![Protocol](https://img.shields.io/badge/MQTT-TLS%208883%20(QoS%201)-10B981?style=flat-square)
-![Audio](https://img.shields.io/badge/Audio-I2S%20MAX98357A%20MP3-F59E0B?style=flat-square)
-![Hardware](https://img.shields.io/badge/Hardware-KiCad%20PCB-314CB0?style=flat-square&logo=kicad)
+Perangkat **QRIS Dinamis & Notifikasi Suara Pembayaran** berbasis **ESP32**, layar **TFT 240×320 (ILI9341)**, speaker **I2S (`MAX98357A`)**, dan **MQTT over TLS** ke server **QrisPay**.
 
-Sistem **QRIS Sound Box** berbasis **ESP32** yang terintegrasi dengan **QrisPay** melalui **MQTT over TLS**. Perangkat menerima transaksi **QRIS Dinamis** secara real-time, merender QR Code langsung di layar TFT tanpa mengunduh gambar dari server, menampilkan nominal dan hitung mundur masa berlaku, serta memutar notifikasi suara nominal pembayaran dalam Bahasa Indonesia melalui speaker I2S.
+![Platform](https://img.shields.io/badge/Platform-ESP32%20%2F%20Arduino-00979D?style=for-the-badge&logo=espressif&logoColor=white)
+![Display](https://img.shields.io/badge/Display-TFT%20240x320%20ILI9341-2563EB?style=for-the-badge)
+![Protocol](https://img.shields.io/badge/MQTT-TLS%208883%20%7C%20QoS%201-10B981?style=for-the-badge)
+![Audio](https://img.shields.io/badge/Audio-I2S%20MAX98357A%20MP3-F59E0B?style=for-the-badge)
+![Hardware](https://img.shields.io/badge/Hardware-KiCad%20PCB-314CB0?style=for-the-badge&logo=kicad&logoColor=white)
+
+</div>
+
+---
+
+> [!IMPORTANT]
+> **Quick Start:** Sebelum compile di Arduino IDE, salin [`src/secrets.example.h`](src/secrets.example.h) menjadi `src/secrets.h` dan isi kredensial broker MQTT Anda. File `src/secrets.h` dan `src/partitions.csv` otomatis diabaikan oleh [`.gitignore`](.gitignore).
+
+---
+
+## Ringkasan Fitur
+
+- **QRIS Dinamis On-Device:** Mengubah `qr_string` dari MQTT langsung menjadi QR Code tajam di ESP32 (`qrcode_gen`, Versi `1..20`, hingga `858` byte) lengkap dengan nominal `Rp` dan hitung mundur `expires_at`.
+- **Auto-Idle & Fallback Statis:** Saat transaksi selesai (`paid`) atau kedaluwarsa (`expired` / melewati `expires_at`), layar otomatis kembali menampilkan `/qris.jpg` (logo toko atau QR statis).
+- **Text-to-Speech Nominal:** Memutar suara konfirmasi pembayaran berbahasa Indonesia hingga skala **triliunan** dari file `.mp3` di LittleFS.
+- **Multi-Task FreeRTOS Anti-Blocking:** Audio I2S, polling tombol/LED/buzzer, render LCD + Web Server, dan TLS MQTT berjalan di task terpisah sehingga layar & tombol tidak macet saat proses handshake/reconnect.
+- **Web Portal Lokal On-Demand:** Unggah gambar idle `/qris.jpg` (auto-crop & resize presisi `240×320`) serta kelola file audio `.mp3` langsung lewat browser.
 
 ---
 
@@ -29,14 +48,14 @@ Sistem **QRIS Sound Box** berbasis **ESP32** yang terintegrasi dengan **QrisPay*
 
 ```mermaid
 flowchart LR
-    S[Server QrisPay] -->|MQTT TLS :8883| M[TaskMqttCode\nCore 1]
-    M -->|event: qr| Q[qrcode_gen\nOn-Device QR]
-    M -->|event: paid| A[TaskAudioCode\nCore 0]
-    M -->|event: expired| U[TaskNetworkCode\nCore 1]
+    S["Server QrisPay"] -->|"MQTT TLS :8883"| M["TaskMqttCode (Core 1)"]
+    M -->|"event: qr"| Q["qrcode_gen (On-Device QR)"]
+    M -->|"event: paid"| A["TaskAudioCode (Core 0)"]
+    M -->|"event: expired"| U["TaskNetworkCode (Core 1)"]
     Q --> U
-    U -->|SPI + spi_mutex| TFT[LCD TFT 240x320\nILI9341]
-    A -->|I2S + LittleFS| SPK[MAX98357A\nSpeaker]
-    HW[TaskHardwareCode\nCore 0] -->|GPIO / Touch| U
+    U -->|"SPI + spi_mutex"| TFT["LCD TFT 240x320 (ILI9341)"]
+    A -->|"I2S + LittleFS"| SPK["MAX98357A Speaker"]
+    HW["TaskHardwareCode (Core 0)"] -->|"GPIO / Touch"| U
 ```
 
 ### Siklus Transaksi QRIS Dinamis
