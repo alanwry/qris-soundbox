@@ -1,0 +1,35 @@
+# Build & compiled outputs (Arduino IDE / arduino-cli / PlatformIO)
+build/
+.pio/
+*.bin
+*.elf
+*.map
+*.hex
+*.d
+*.o
+*.a
+*.ino.cpp
+*.tmp
+
+# Konfigurasi, kredensial lokal, & aturan asisten lokal
+secrets.h
+*.local.h
+*.local.cpp
+GEMINI.md
+
+# Editor & IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS files
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Logs & backups
+*.log
+*.bak
+*.orig

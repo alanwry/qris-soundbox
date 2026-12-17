@@ -1,0 +1,232 @@
+<!doctype html><html><head><meta charset=utf8><meta name=viewport content="width=device-width,initial-scale=1,viewport-fit=cover"><style>:root{color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}html{scroll-padding-top:env(safe-area-inset-top,0px)}body{margin:0;padding:0;font:14px -apple-system,BlinkMacSystemFont,sans-serif;background:#fff;color:#000}img{max-width:100%}[hidden]:not([hidden=until-found i]){display:none!important}</style></head><body>
+<title>Integrasi ESP32 QrisPay</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;600;700;800&family=JetBrains+Mono:wght@400;600&display=swap">
+<style>
+/* Layout: one readable column of numbered setup sections, with a fixed spec table up top */
+:root {
+  --bg:#F4F5F2; --card:#FFFFFF; --ink:#14161A; --muted:#4A4F57; --line:#E2E5DF; --code-bg:#F0F2EE;
+  --accent:#0F766E; --accent-soft:#E2F2EF; --warn-bg:#FFF4E5; --warn-ink:#7A3B0C; --warn-line:#F6D3A8;
+  --font-ui:'Plus Jakarta Sans', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-mono:'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --bg:#121614; --card:#1A1F1D; --ink:#E8ECE9; --muted:#A9B2AD; --line:#2B332F; --code-bg:#0E1210;
+  --accent:#4FC2B4; --accent-soft:#16302C; --warn-bg:#2A2015; --warn-ink:#F2C894; --warn-line:#4A3820; color-scheme:dark } }
+:root[data-theme="dark"] {
+  --bg:#121614; --card:#1A1F1D; --ink:#E8ECE9; --muted:#A9B2AD; --line:#2B332F; --code-bg:#0E1210;
+  --accent:#4FC2B4; --accent-soft:#16302C; --warn-bg:#2A2015; --warn-ink:#F2C894; --warn-line:#4A3820; color-scheme:dark }
+* { box-sizing:border-box; }
+body { background:var(--bg); color:var(--ink); font:15px/1.65 var(--font-ui); }
+.wrap { max-width:820px; margin:0 auto; padding-block:40px 64px; padding-left:max(16px, env(safe-area-inset-left, 0px)); padding-right:max(16px, env(safe-area-inset-right, 0px)); display:flex; flex-direction:column; gap:20px; }
+header h1 { font-size:clamp(26px, 5vw, 34px); line-height:1.15; letter-spacing:-.02em; margin:0 0 8px; font-weight:800; text-wrap:balance; }
+header p { margin:0; color:var(--muted); max-width:62ch; }
+.flow { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-top:16px; font-size:13px; font-weight:600; }
+.flow span { background:var(--card); border:1px solid var(--line); border-radius:999px; padding:4px 12px; }
+.flow i { color:var(--muted); font-style:normal; }
+.flow span.me { background:var(--accent-soft); border-color:transparent; color:var(--accent); }
+section { background:var(--card); border:1px solid var(--line); border-radius:16px; padding:24px; min-width:0; }
+section h2 { margin:0 0 4px; font-size:19px; font-weight:800; display:flex; gap:12px; align-items:baseline; }
+section h2 .n { font-family:var(--font-mono); font-size:13px; color:var(--accent); font-weight:600; }
+section > p.sub { margin:0 0 16px; color:var(--muted); }
+p { margin:0 0 12px; max-width:68ch; }
+.spec { width:100%; border-collapse:collapse; font-size:14px; }
+.spec th, .spec td { text-align:left; padding:10px 0; border-top:1px solid var(--line); vertical-align:top; }
+.spec tr:first-child th, .spec tr:first-child td { border-top:0; }
+.spec th { width:34%; color:var(--muted); font-weight:600; padding-right:16px; }
+.val { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+code, .mono { font-family:var(--font-mono); font-size:13px; }
+.val code, p code, li code, td code { background:var(--code-bg); padding:2px 7px; border-radius:6px; overflow-wrap:anywhere; }
+.copy { font:600 12px var(--font-ui); color:var(--accent); background:transparent; border:1px solid var(--line); border-radius:8px; padding:3px 10px; cursor:pointer; }
+.copy:hover { border-color:var(--accent); }
+.copy:focus-visible, a:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+.code { position:relative; margin:12px 0 0; }
+.code pre { margin:0; background:var(--code-bg); border:1px solid var(--line); border-radius:12px; padding:16px; overflow-x:auto; font:13px/1.55 var(--font-mono); color:var(--ink); }
+.code .copy { position:absolute; top:10px; right:10px; background:var(--card); }
+.tw { overflow-x:auto; }
+.fields { width:100%; min-width:520px; border-collapse:collapse; font-size:14px; margin-top:12px; }
+.fields th, .fields td { text-align:left; padding:9px 12px 9px 0; border-top:1px solid var(--line); vertical-align:top; }
+.fields th { color:var(--muted); font-size:12px; font-weight:600; border-top:0; }
+.fields tr.key td:first-child code { background:var(--accent-soft); color:var(--accent); }
+ol, ul { margin:0; padding-left:20px; } li { margin:6px 0; max-width:68ch; }
+.note { background:var(--warn-bg); color:var(--warn-ink); border:1px solid var(--warn-line); border-radius:12px; padding:12px 16px; font-size:14px; margin-top:12px; }
+.note b { color:inherit; }
+a { color:var(--accent); font-weight:600; }
+.grid2 { display:grid; grid-template-columns:repeat(auto-fit, minmax(240px, 1fr)); gap:12px; }
+.mini { border:1px solid var(--line); border-radius:12px; padding:14px 16px; }
+.mini b { display:block; margin-bottom:4px; }
+.mini p { margin:0; color:var(--muted); font-size:14px; }
+footer { color:var(--muted); font-size:13px; text-align:center; }
+@media (max-width:520px) { section { padding:18px; } .spec th { width:auto; display:block; padding-bottom:0; border-top:1px solid var(--line); } .spec td { display:block; border-top:0; padding-top:4px; } .spec tr:first-child th { border-top:0; } }
+</style>
+
+<div class="wrap">
+<header>
+  <h1>Integrasi ESP32 QrisPay</h1>
+  <p>Setiap kali ada uang masuk lewat QRIS statis toko, QrisPay mengirim satu pesan MQTT berisi nominalnya. ESP32 cukup subscribe ke satu topic, membaca nominal, lalu menjalankan aksi.</p>
+  <div class="flow" aria-label="Alur data">
+    <span>Customer bayar QRIS</span><i>→</i><span>GoBiz</span><i>→</i><span>QrisPay</span><i>→</i><span>Broker MQTT</span><i>→</i><span class="me">ESP32</span>
+  </div>
+</header>
+
+<section>
+  <h2><span class="n">01</span>Koneksi broker</h2>
+  <p class="sub">MQTT biasa lewat TLS, langsung ke VPS. Bukan WebSocket.</p>
+  <table class="spec">
+    <tr><th>Host</th><td><div class="val"><code id="v-host">qris.insidestudio.id</code><button class="copy" data-copy="v-host">Salin</button></div></td></tr>
+    <tr><th>Port</th><td><div class="val"><code>8883</code> <span>MQTT + TLS (mqtts)</span></div></td></tr>
+    <tr><th>Username</th><td><div class="val"><code id="v-user">esp1</code><button class="copy" data-copy="v-user">Salin</button></div></td></tr>
+    <tr><th>Password</th><td>Dikirim terpisah oleh pengelola QrisPay. Jangan ditaruh di repo publik.</td></tr>
+    <tr><th>Client ID</th><td><div class="val"><code>esp1</code> <span>unik per perangkat dan tetap sama setiap boot</span></div></td></tr>
+    <tr><th>Sertifikat CA</th><td>Let's Encrypt — tempel keduanya: <a href="https://letsencrypt.org/certs/isrgrootx1.pem" target="_blank" rel="noopener">ISRG Root X1</a> dan <a href="https://letsencrypt.org/certs/isrg-root-x2.pem" target="_blank" rel="noopener">ISRG Root X2</a></td></tr>
+    <tr><th>Sesi</th><td>Clean session <code>false</code>, keepalive <code>30</code> detik</td></tr>
+    <tr><th>Hak akses</th><td>Hanya baca. User ini tidak bisa publish ke topic mana pun.</td></tr>
+  </table>
+  <div class="note"><b>Satu perangkat, satu user.</b> Kalau ada ESP kedua, minta user baru (mis. <code>esp2</code>) ke pengelola. Dua perangkat dengan client ID yang sama akan saling memutus koneksi.</div>
+</section>
+
+<section>
+  <h2><span class="n">02</span>Topic</h2>
+  <p class="sub">Subscribe dengan QoS 1.</p>
+  <div class="val"><code id="v-topic">qrispay/events/payment.received</code><button class="copy" data-copy="v-topic">Salin</button></div>
+</section>
+
+<section>
+  <h2><span class="n">03</span>Isi pesan</h2>
+  <p class="sub">JSON, sekitar 330 byte. Contoh pembayaran Rp1.000:</p>
+  <div class="code"><button class="copy" data-copy="c-payload">Salin</button><pre id="c-payload">{
+  "id": "evt_vmGzRYSlA1oGNOik",
+  "event": "payment.received",
+  "created_at": 1795514371,
+  "data": {
+    "id": 2,
+    "source": "gobiz",
+    "tx_id": "QRIS-1320261124095912JtOpfiWQ0fID",
+    "amount": 1000,
+    "paid_at": "2026-11-24T09:59:12.000Z",
+    "payer": "qris",
+    "kind": "static",
+    "order_reference": null,
+    "merchant_name": "Jalan Digital Indonesia"
+  }
+}</pre></div>
+  <div class="tw"><table class="fields">
+    <thead><tr><th>Field</th><th>Isi</th></tr></thead>
+    <tbody>
+      <tr class="key"><td><code>data.amount</code></td><td>Nominal yang dibayar, rupiah, bilangan bulat. Ini yang dipakai untuk menentukan aksi.</td></tr>
+      <tr class="key"><td><code>data.id</code></td><td>Nomor unik pembayaran. Simpan yang terakhir diproses supaya pesan yang terkirim ulang tidak diproses dua kali.</td></tr>
+      <tr><td><code>data.paid_at</code></td><td>Waktu bayar dalam UTC (WITA = UTC+8). Pakai untuk mengabaikan pembayaran lama.</td></tr>
+      <tr><td><code>data.source</code></td><td><code>gobiz</code> untuk pembayaran sungguhan, <code>test</code> untuk pesan uji coba.</td></tr>
+      <tr><td><code>data.test</code></td><td>Hanya ada di pesan uji coba (<code>true</code>). Selalu <code>"amount": 12345</code> dan <code>"id": 0</code>.</td></tr>
+      <tr><td><code>data.tx_id</code></td><td>ID transaksi dari GoBiz, untuk dicocokkan manual bila perlu.</td></tr>
+    </tbody>
+  </table></div>
+</section>
+
+<section>
+  <h2><span class="n">04</span>Yang perlu dilakukan ESP32</h2>
+  <ol>
+    <li>Sinkronkan jam lewat NTP sebelum konek. TLS menolak sertifikat kalau jam ESP masih 1970.</li>
+    <li>Pasang root CA dengan <code>setCACert()</code>. Jangan pakai <code>setInsecure()</code>.</li>
+    <li>Naikkan buffer PubSubClient ke <code>1024</code>. Bawaannya 256 byte, dan pesan yang lebih besar dibuang tanpa error.</li>
+    <li>Konek dengan clean session <code>false</code>, lalu subscribe QoS 1. Pesan yang terlewat saat WiFi putus sebentar dikirim ulang begitu tersambung.</li>
+    <li>Saat pesan masuk: abaikan <code>data.id</code> yang sudah pernah diproses, abaikan <code>paid_at</code> yang lebih dari 5 menit lalu, cek nominal, lalu jalankan aksi.</li>
+  </ol>
+  <div class="code"><button class="copy" data-copy="c-sketch">Salin</button><pre id="c-sketch">#include &lt;WiFi.h&gt;
+#include &lt;WiFiClientSecure.h&gt;
+#include &lt;PubSubClient.h&gt;   // Nick O'Leary
+#include &lt;ArduinoJson.h&gt;    // v7
+
+const char* CA_CERT = R"PEM(
+-----BEGIN CERTIFICATE-----
+...ISRG Root X1...
+-----END CERTIFICATE-----
+-----BEGIN CERTIFICATE-----
+...ISRG Root X2...
+-----END CERTIFICATE-----
+)PEM";
+
+WiFiClientSecure net;
+PubSubClient mqtt(net);
+long lastId = -1;
+
+void onMessage(char* topic, byte* payload, unsigned int len) {
+  JsonDocument doc;
+  if (deserializeJson(doc, payload, len)) return;
+  long id     = doc["data"]["id"] | -1L;
+  long amount = doc["data"]["amount"] | 0L;
+  if (id == lastId) return;            // pesan terkirim ulang
+  lastId = id;
+  // TODO: cek paid_at, lalu aksi sesuai nominal
+  Serial.printf("Bayar Rp%ld\n", amount);
+}
+
+void setup() {
+  Serial.begin(115200);
+  WiFi.begin("SSID", "PASSWORD-WIFI");
+  while (WiFi.status() != WL_CONNECTED) delay(500);
+  configTime(0, 0, "pool.ntp.org");
+  while (time(nullptr) &lt; 1700000000) delay(500);
+  net.setCACert(CA_CERT);
+  mqtt.setServer("qris.insidestudio.id", 8883);
+  mqtt.setBufferSize(1024);
+  mqtt.setKeepAlive(30);
+  mqtt.setCallback(onMessage);
+}
+
+void loop() {
+  if (!mqtt.connected()) {
+    // cleanSession = false (argumen terakhir)
+    if (mqtt.connect("esp1", "esp1", "PASSWORD-MQTT", nullptr, 0, false, nullptr, false)) {
+      mqtt.subscribe("qrispay/events/payment.received", 1);
+    } else { delay(5000); return; }
+  }
+  mqtt.loop();
+}</pre></div>
+  <p style="margin-top:12px">Versi lengkap (cek umur pembayaran, minimal nominal, mode siaga tombol, dukungan ESP8266) ada di repo QrisPay: <code>examples/esp-qris-statis/esp-qris-statis.ino</code>.</p>
+</section>
+
+<section>
+  <h2><span class="n">05</span>Cara tes</h2>
+  <div class="grid2">
+    <div class="mini"><b>Tanpa bayar</b><p>Minta pengelola menekan <b>Kirim tes payment.received</b> di dashboard QrisPay (Pengaturan). ESP menerima <code>amount 12345</code> seketika. Karena <code>id</code> tes selalu 0, ESP hanya bereaksi pada tes pertama sampai di-restart.</p></div>
+    <div class="mini"><b>Bayar sungguhan</b><p>Scan QRIS statis dan bayar Rp1.000 dari e-wallet lain. Pesan datang sekitar 10–60 detik kemudian.</p></div>
+  </div>
+  <p style="margin-top:16px">Mau cek koneksi dari laptop dulu? Pakai MQTTBox atau MQTT Explorer: protocol <code>mqtts / tls</code>, host <code>qris.insidestudio.id:8883</code>, user <code>esp1</code>, client ID apa saja selain <code>esp1</code>.</p>
+  <div class="tw"><table class="fields">
+    <thead><tr><th><code>mqtt.state()</code></th><th>Artinya</th></tr></thead>
+    <tbody>
+      <tr><td><code>-2</code></td><td>Tidak bisa konek: CA salah, jam belum sinkron, atau port 8883 tertutup</td></tr>
+      <tr><td><code>4</code></td><td>Username atau password salah</td></tr>
+      <tr><td><code>5</code></td><td>Ditolak broker: user belum terdaftar</td></tr>
+      <tr><td>Konek, tapi tidak ada pesan</td><td>Buffer masih 256, atau topic salah ketik</td></tr>
+    </tbody>
+  </table></div>
+</section>
+
+<section>
+  <h2><span class="n">06</span>Yang perlu diketahui</h2>
+  <ul>
+    <li><b>Ada jeda.</b> QrisPay membaca mutasi GoBiz tiap sekitar 30 detik, jadi pesan datang 10–60 detik setelah customer bayar. Tampilkan "Menunggu konfirmasi" di layar.</li>
+    <li><b>Semua uang masuk ikut terkirim.</b> Setiap pembayaran ke QRIS toko ini, termasuk di kasir, sampai ke ESP. Kalau QRIS yang sama dipakai di tempat lain, minta customer menekan tombol dulu (mode siaga di sketch lengkap).</li>
+    <li><b>MQTT untuk memicu aksi, bukan bukti bayar.</b> Catatan resmi tetap di dashboard QrisPay, tab Mutasi.</li>
+  </ul>
+</section>
+
+<footer>Pertanyaan soal broker, user, atau password: hubungi pengelola QrisPay.</footer>
+</div>
+
+<script>
+document.querySelectorAll('.copy').forEach(function (btn) {
+  btn.addEventListener('click', function () {
+    var el = document.getElementById(btn.dataset.copy);
+    var text = el.textContent;
+    var done = function () { var t = btn.textContent; btn.textContent = 'Tersalin'; setTimeout(function () { btn.textContent = t; }, 1500); };
+    var fallback = function () { var r = document.createRange(); r.selectNodeContents(el); var s = window.getSelection(); s.removeAllRanges(); s.addRange(r); };
+    try { navigator.clipboard.writeText(text).then(done, fallback); } catch (e) { fallback(); }
+  });
+});
+</script>
+
+</body></html>

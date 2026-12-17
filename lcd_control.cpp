@@ -1,0 +1,1160 @@
+#include "lcd_control.h"
+#include "config.h"
+#include "button_control.h"
+#include "web_server.h"
+#include "audio_control.h"
+#include "mqtt_client.h"
+#include <Arduino.h>
+#include <SPI.h>
+#include <WiFi.h>
+#include <TFT_eSPI.h>
+#include <TJpg_Decoder.h>
+#include <LittleFS.h>
+#include <Preferences.h>
+#include "buzzer_control.h"
+#include <time.h>
+#include "qrcode_gen.h"
+
+extern bool is_touchscreen;
+
+TFT_eSPI tft = TFT_eSPI();
+Preferences prefs;
+
+// --- PALET WARNA UI MODERN GLOBAL ---
+#define C_BG tft.color565(15, 23, 42)
+#define C_BAR tft.color565(30, 41, 59)
+#define C_SEL tft.color565(37, 99, 235)
+#define C_TEXT tft.color565(248, 250, 252)
+#define C_MUTED tft.color565(148, 163, 184)
+#define C_DANGER tft.color565(225, 29, 72)
+#define C_SUCCESS tft.color565(16, 185, 129)
+
+const int pwmFreq = 5000;
+const int pwmResolution = 8;
+int lcd_brightness = 255;
+int audio_volume = 100;
+
+int ui_state = 0;
+int last_ui_state = -1;
+int menu_index = 0;
+int menu_scroll = 0;
+bool force_redraw = false;
+
+bool is_scanning = false;
+int16_t wifi_count = 0;
+int16_t wifi_index = 0;
+int16_t wifi_scroll = 0;
+
+String selected_ssid = "";
+String input_password = "";
+const char charset[] = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!@#$%^&*_-+.";
+int char_idx = 0;
+
+bool is_popup = false;
+unsigned long popup_timer = 0;
+String popup_msg = "";
+bool is_disconnect_popup = false;
+
+static uint16_t qris_src_w = 0;
+static uint16_t qris_src_h = 0;
+static int qris_dst_x = 0;
+static int qris_dst_y = 0;
+static uint16_t qris_dst_w = 0;
+static uint16_t qris_dst_h = 0;
+
+static portMUX_TYPE qr_mux = portMUX_INITIALIZER_UNLOCKED;
+static bool dyn_qr_active = false;
+static char dyn_qr_str[900] = "";
+static uint64_t dyn_qr_amount = 0;
+static char dyn_order_id[64] = "";
+static time_t dyn_qr_expires = 0;
+static uint8_t qr_modules[QRCODE_BUF_BYTES];
+static unsigned long last_qr_footer_ms = 0;
+
+static String format_rupiah(uint64_t val) {
+  String s = String((unsigned long long)val);
+  String out = "";
+  int count = 0;
+  for (int i = s.length() - 1; i >= 0; i--) {
+    if (count > 0 && (count % 3) == 0) out = "." + out;
+    out = s[i] + out;
+    count++;
+  }
+  return "Rp " + out;
+}
+
+static void draw_dynamic_qr_footer(const char* order_id, time_t expires_epoch) {
+  String footer = "";
+  if (order_id[0] != '\0') {
+    footer = String(order_id);
+  }
+  if (expires_epoch > 0) {
+    long rem = (long)(expires_epoch - time(nullptr));
+    if (rem < 0) rem = 0;
+    char buf[16];
+    sprintf(buf, "%02ld:%02ld", rem / 60, rem % 60);
+    if (footer.length() > 0) footer += " | ";
+    else footer = "Berlaku ";
+    footer += buf;
+  }
+  if (footer.length() == 0) footer = "Scan QRIS";
+
+  tft.setTextDatum(MC_DATUM);
+  tft.setTextColor(C_BAR, TFT_WHITE);
+  tft.setTextPadding(230);
+  tft.drawString(footer, 120, 305, 2);
+  tft.setTextPadding(0);
+  tft.setTextDatum(TL_DATUM);
+}
+
+void set_dynamic_qr(const char* qr_str, uint64_t amount, const char* order_id, time_t expires_epoch) {
+  if (!qr_str || qr_str[0] == '\0') return;
+  portENTER_CRITICAL(&qr_mux);
+  strncpy(dyn_qr_str, qr_str, sizeof(dyn_qr_str) - 1);
+  dyn_qr_str[sizeof(dyn_qr_str) - 1] = '\0';
+  dyn_qr_amount = amount;
+  if (order_id) {
+    strncpy(dyn_order_id, order_id, sizeof(dyn_order_id) - 1);
+    dyn_order_id[sizeof(dyn_order_id) - 1] = '\0';
+  } else {
+    dyn_order_id[0] = '\0';
+  }
+  dyn_qr_expires = expires_epoch;
+  dyn_qr_active = true;
+  portEXIT_CRITICAL(&qr_mux);
+
+  ui_state = 0;
+  force_redraw = true;
+}
+
+void clear_dynamic_qr() {
+  portENTER_CRITICAL(&qr_mux);
+  dyn_qr_active = false;
+  dyn_qr_str[0] = '\0';
+  dyn_qr_amount = 0;
+  dyn_order_id[0] = '\0';
+  dyn_qr_expires = 0;
+  portEXIT_CRITICAL(&qr_mux);
+}
+
+bool tft_output(int16_t x, int16_t y, uint16_t w, uint16_t h, uint16_t* bitmap) {
+  if (x < 0 || y < 0 || w == 0 || h == 0) return 0;
+
+  if (qris_src_w == qris_dst_w && qris_src_h == qris_dst_h) {
+    int16_t draw_y = qris_dst_y + y;
+    if (draw_y >= tft.height()) return 0;
+    tft.pushImage(qris_dst_x + x, draw_y, w, h, bitmap);
+    return 1;
+  }
+
+  if (qris_src_w == 0 || qris_src_h == 0 || qris_dst_w == 0 || qris_dst_h == 0) return 0;
+
+  static uint16_t line_buf[240];
+  int dx_start = ((uint32_t)x * qris_dst_w + qris_src_w - 1) / qris_src_w;
+  int dx_end = ((uint32_t)(x + w) * qris_dst_w + qris_src_w - 1) / qris_src_w;
+  if (dx_end > qris_dst_w) dx_end = qris_dst_w;
+  if (dx_end <= dx_start) return 1;
+
+  int dy_start = ((uint32_t)y * qris_dst_h + qris_src_h - 1) / qris_src_h;
+  int dy_end = ((uint32_t)(y + h) * qris_dst_h + qris_src_h - 1) / qris_src_h;
+  if (dy_end > qris_dst_h) dy_end = qris_dst_h;
+  if (dy_end <= dy_start) return 1;
+
+  int out_w = dx_end - dx_start;
+  if (out_w > 240) out_w = 240;
+
+  for (int dy = dy_start; dy < dy_end; dy++) {
+    int draw_y = qris_dst_y + dy;
+    if (draw_y >= tft.height()) break;
+
+    int sy = (uint32_t)dy * qris_src_h / qris_dst_h;
+    int local_y = sy - y;
+    if (local_y < 0) local_y = 0;
+    else if (local_y >= h) local_y = h - 1;
+
+    uint16_t* src_row = bitmap + (local_y * w);
+    for (int i = 0; i < out_w; i++) {
+      int dx = dx_start + i;
+      int sx = (uint32_t)dx * qris_src_w / qris_dst_w;
+      int local_x = sx - x;
+      if (local_x < 0) local_x = 0;
+      else if (local_x >= w) local_x = w - 1;
+      line_buf[i] = src_row[local_x];
+    }
+    tft.pushImage(qris_dst_x + dx_start, draw_y, out_w, 1, line_buf);
+  }
+  return 1;
+}
+
+void init_lcd() {
+  prefs.begin("settings", false);
+  lcd_brightness = prefs.getInt("brightness", 255);
+  audio_volume = prefs.getInt("volume", 100);
+
+  tft.begin();
+  tft.setRotation(0);
+  tft.fillScreen(TFT_BLACK);
+
+  TJpgDec.setSwapBytes(true);
+  TJpgDec.setCallback(tft_output);
+}
+
+void draw_wifi_indicator(int x, int y_center) {
+  tft.fillRect(x - 5, y_center - 12, 35, 24, C_BAR);
+  if (WiFi.status() == WL_CONNECTED) {
+    int rssi = WiFi.RSSI();
+    int bars = 1;
+    if (rssi > -60) bars = 4;
+    else if (rssi > -70) bars = 3;
+    else if (rssi > -80) bars = 2;
+    for (int i = 0; i < 4; i++) {
+      uint16_t color = (i < bars) ? C_TEXT : C_MUTED;
+      int barHeight = (i + 1) * 3;
+      tft.fillRect(x + (i * 6), y_center + 6 - barHeight, 4, barHeight, color);
+    }
+  } else {
+    tft.setTextDatum(MC_DATUM);
+    tft.setTextColor(C_DANGER, C_BAR);
+    tft.drawString("x", x + 10, y_center);
+  }
+}
+
+void draw_header(String title) {
+  tft.fillRect(0, 0, 240, 32, C_BAR);
+  tft.setTextFont(2);
+  tft.setTextSize(1);
+  tft.setTextColor(C_MUTED, C_BAR);
+  tft.setTextDatum(MC_DATUM);
+  tft.drawString(title, 120, 16);
+
+  tft.setTextDatum(ML_DATUM);
+  tft.setTextColor(C_TEXT, C_BAR);
+  struct tm timeinfo;
+  if (WiFi.status() == WL_CONNECTED && getLocalTime(&timeinfo, 10)) {
+    char timeStr[6];
+    sprintf(timeStr, "%02d:%02d", timeinfo.tm_hour, timeinfo.tm_min);
+    tft.drawString(timeStr, 12, 16);
+  }
+  draw_wifi_indicator(205, 16);
+  tft.setTextDatum(TL_DATUM);
+}
+
+void display_qris() {
+  ledcAttach(TFT_LED, pwmFreq, pwmResolution);
+  ledcWrite(TFT_LED, lcd_brightness);
+
+  bool has_dyn = false;
+  char local_qr[900];
+  uint64_t local_amount = 0;
+  char local_order[64];
+  time_t local_exp = 0;
+
+  portENTER_CRITICAL(&qr_mux);
+  if (dyn_qr_active) {
+    has_dyn = true;
+    strncpy(local_qr, dyn_qr_str, sizeof(local_qr));
+    local_amount = dyn_qr_amount;
+    strncpy(local_order, dyn_order_id, sizeof(local_order));
+    local_exp = dyn_qr_expires;
+  }
+  portEXIT_CRITICAL(&qr_mux);
+
+  if (has_dyn) {
+    if (local_exp > 0 && time(nullptr) >= local_exp) {
+      clear_dynamic_qr();
+      has_dyn = false;
+    } else {
+      int qr_size = qrcode_generate(local_qr, qr_modules, sizeof(qr_modules));
+      if (qr_size > 0) {
+        tft.fillScreen(TFT_WHITE);
+
+        String nominalStr = format_rupiah(local_amount);
+        tft.setTextDatum(MC_DATUM);
+        tft.setTextColor(TFT_BLACK, TFT_WHITE);
+        int fontNum = (nominalStr.length() <= 13) ? 4 : 2;
+        tft.drawString(nominalStr, 120, 22, fontNum);
+
+        int max_qr_px = 232;
+        int mod_px = max_qr_px / qr_size;
+        if (mod_px < 1) mod_px = 1;
+        int qr_px = qr_size * mod_px;
+        int qr_x = (tft.width() - qr_px) / 2;
+        int qr_y = 44 + (244 - qr_px) / 2;
+
+        for (int row = 0; row < qr_size; row++) {
+          int col = 0;
+          while (col < qr_size) {
+            if (qrcode_get_module(qr_modules, qr_size, col, row)) {
+              int start_col = col;
+              while (col < qr_size && qrcode_get_module(qr_modules, qr_size, col, row)) {
+                col++;
+              }
+              tft.fillRect(qr_x + start_col * mod_px, qr_y + row * mod_px, (col - start_col) * mod_px, mod_px, TFT_BLACK);
+            } else {
+              col++;
+            }
+          }
+        }
+
+        draw_dynamic_qr_footer(local_order, local_exp);
+        last_qr_footer_ms = millis();
+        return;
+      } else {
+        Serial.println("[QR] Gagal generate QR Code dari qr_string.");
+        clear_dynamic_qr();
+      }
+    }
+  }
+
+  String qris_path = "/qris.jpg";
+
+  if (LittleFS.exists(qris_path)) {
+    File f = LittleFS.open(qris_path, "r");
+    size_t fileSize = f.size();
+    f.close();
+
+    if (fileSize < 1000) {
+      tft.fillScreen(TFT_BLACK);
+      tft.setTextColor(C_DANGER, TFT_BLACK);
+      tft.setTextDatum(MC_DATUM);
+      tft.drawString("IMAGE ERROR", 120, 140, 2);
+      return;
+    }
+
+    uint16_t w = 0, h = 0;
+    TJpgDec.getFsJpgSize(&w, &h, qris_path.c_str(), LittleFS);
+    if (w == 0 || h == 0) {
+      tft.fillScreen(TFT_BLACK);
+      tft.setTextColor(C_DANGER, TFT_BLACK);
+      tft.setTextDatum(MC_DATUM);
+      tft.drawString("IMAGE ERROR", 120, 140, 2);
+      return;
+    }
+
+    int max_w = tft.width();
+    int max_h = tft.height();
+    if ((uint32_t)w * max_h >= (uint32_t)h * max_w) {
+      qris_dst_w = max_w;
+      qris_dst_h = max(1, (int)((uint32_t)h * max_w / w));
+    } else {
+      qris_dst_h = max_h;
+      qris_dst_w = max(1, (int)((uint32_t)w * max_h / h));
+    }
+
+    uint8_t scale = 1;
+    while (scale < 8 && (w / (scale * 2) >= qris_dst_w) && (h / (scale * 2) >= qris_dst_h)) {
+      scale *= 2;
+    }
+    TJpgDec.setJpgScale(scale);
+
+    qris_src_w = max(1, (int)(w / scale));
+    qris_src_h = max(1, (int)(h / scale));
+    qris_dst_x = (max_w - qris_dst_w) / 2;
+    qris_dst_y = (max_h - qris_dst_h) / 2;
+
+    tft.fillScreen(TFT_WHITE);
+    TJpgDec.drawFsJpg(0, 0, qris_path.c_str(), LittleFS);
+  } else {
+    tft.fillScreen(TFT_BLACK);
+    tft.setTextColor(C_TEXT, TFT_BLACK);
+    tft.setTextDatum(MC_DATUM);
+    tft.drawString("No QRIS Barcode", 120, 130, 2);
+    tft.setTextColor(C_MUTED, TFT_BLACK);
+    tft.drawString("Press BACK for menu", 120, 155, 2);
+    tft.drawString("then Upload Barcode", 120, 175, 2);
+  }
+}
+
+// ==========================================
+// HALAMAN 1: MENU UTAMA
+// ==========================================
+void draw_menu() {
+  static int drawn_scroll = -1;
+  static int drawn_index = -1;
+
+  if (ui_state != last_ui_state) {
+    tft.fillScreen(C_BG);
+    draw_header("MAIN MENU");
+    drawn_scroll = -1;
+    drawn_index = -1;
+  }
+
+  String menu_items[6] = { "WiFi Settings", "Speaker Volume", "Display Brightness", "Upload Barcode", "Device Status", "System Reset" };
+  tft.setTextFont(2);
+  tft.setTextDatum(ML_DATUM);
+
+  for (int i = 0; i < 5; i++) {
+    int list_idx = menu_scroll + i;
+    int x = 12, y = 45 + (i * 48), w = 216, h = 40;
+
+    if (list_idx < 6) {
+      bool is_selected = (list_idx == menu_index);
+
+      bool need_redraw = (drawn_scroll != menu_scroll) || (drawn_index == -1) || (is_selected && drawn_index != list_idx) || (!is_selected && drawn_index == list_idx);
+
+      if (need_redraw) {
+        if (is_selected) {
+          tft.fillRoundRect(x, y, w, h, 8, C_SEL);
+          tft.setTextColor(C_TEXT, C_SEL);
+        } else {
+          tft.fillRoundRect(x, y, w, h, 8, C_BAR);
+          tft.setTextColor(C_MUTED, C_BAR);
+        }
+        tft.drawString(menu_items[list_idx], x + 15, y + (h / 2));
+      }
+    } else {
+      if (drawn_scroll != menu_scroll) {
+        tft.fillRect(x, y, w, h, C_BG);
+      }
+    }
+  }
+  drawn_scroll = menu_scroll;
+  drawn_index = menu_index;
+}
+
+// ==========================================
+// HALAMAN 2: WIFI SCANNER
+// ==========================================
+void draw_wifi_scanner() {
+  static int drawn_w_scroll = -1;
+  static int drawn_w_index = -1;
+  static bool drawn_scanning = false;
+
+  if (ui_state != last_ui_state) {
+    tft.fillScreen(C_BG);
+    draw_header("WIFI NETWORKS");
+    drawn_w_scroll = -1;
+    drawn_w_index = -1;
+    drawn_scanning = false;
+  }
+
+  tft.setTextDatum(ML_DATUM);
+  tft.setTextFont(2);
+
+  if (is_scanning) {
+    if (!drawn_scanning) {
+      tft.setTextColor(C_MUTED, C_BG);
+      tft.setTextDatum(MC_DATUM);
+      tft.setTextPadding(200);
+      tft.drawString("Scanning...", 120, 160);
+      tft.setTextPadding(0);
+      drawn_scanning = true;
+    }
+    return;
+  }
+
+  if (drawn_scanning) {
+    tft.fillRect(0, 40, 240, 280, C_BG);
+    drawn_w_scroll = -1;
+    drawn_scanning = false;
+  }
+
+  if (wifi_count == 0) {
+    tft.setTextColor(C_DANGER, C_BG);
+    tft.setTextDatum(MC_DATUM);
+    tft.setTextPadding(200);
+    tft.drawString("No Networks Found", 120, 160);
+    tft.setTextPadding(0);
+  } else {
+    for (int i = 0; i < 5; i++) {
+      int list_idx = wifi_scroll + i;
+      int x = 12, y = 45 + (i * 48), w = 216, h = 40;
+
+      if (list_idx < wifi_count) {
+        bool is_selected = (list_idx == wifi_index);
+        bool need_redraw = (drawn_w_scroll != wifi_scroll) || (drawn_w_index == -1) || (is_selected && drawn_w_index != list_idx) || (!is_selected && drawn_w_index == list_idx);
+
+        if (need_redraw) {
+          String ssid = WiFi.SSID(list_idx);
+          bool is_current = (WiFi.status() == WL_CONNECTED && WiFi.SSID() == ssid);
+          int max_len = is_current ? 16 : 20;
+          if (ssid.length() > max_len) ssid = ssid.substring(0, max_len) + "..";
+
+          if (is_selected) tft.fillRoundRect(x, y, w, h, 6, C_SEL);
+          else tft.fillRoundRect(x, y, w, h, 6, C_BAR);
+
+          if (is_current && !is_selected) tft.setTextColor(C_SUCCESS);
+          else tft.setTextColor(C_TEXT);
+
+          tft.drawString(ssid, x + 12, y + (h / 2));
+
+          tft.setTextDatum(MR_DATUM);
+          if (is_current) {
+            tft.setTextColor(C_SUCCESS);
+            tft.drawString("Connected", x + w - 12, y + (h / 2));
+          } else if (WiFi.encryptionType(list_idx) != WIFI_AUTH_OPEN) {
+            tft.setTextColor(is_selected ? C_TEXT : C_MUTED);
+            tft.drawString("*", x + w - 12, y + (h / 2) + 2);
+          }
+          tft.setTextDatum(ML_DATUM);
+        }
+      } else {
+        if (drawn_w_scroll != wifi_scroll) {
+          tft.fillRect(x, y, w, h, C_BG);
+        }
+      }
+    }
+    drawn_w_scroll = wifi_scroll;
+    drawn_w_index = wifi_index;
+  }
+}
+
+// ==========================================
+// HALAMAN 3: KEYBOARD PASSWORD
+// ==========================================
+void draw_keyboard() {
+  static int drawn_char_idx = -1;
+  static String drawn_pwd = "";
+
+  if (ui_state != last_ui_state) {
+    tft.fillScreen(C_BG);
+    draw_header("PASSWORD");
+    tft.setTextDatum(MC_DATUM);
+    tft.setTextColor(C_MUTED, C_BG);
+    tft.drawString(selected_ssid, 120, 50, 2);
+
+    tft.fillRoundRect(12, 65, 216, 40, 6, C_BAR);
+    tft.fillRoundRect(12, 140, 216, 60, 8, C_BAR);
+
+    tft.setTextColor(C_MUTED, C_BG);
+    tft.drawString("Hold SELECT to Save", 120, 225, 2);
+
+    drawn_char_idx = -1;
+    drawn_pwd = "";
+  }
+
+  tft.setTextDatum(MC_DATUM);
+
+  if (input_password != drawn_pwd || drawn_pwd == "") {
+    tft.setTextColor(C_TEXT, C_BAR);
+    tft.setTextPadding(200);
+    tft.drawString(input_password, 120, 85, 2);
+    tft.setTextPadding(0);
+    drawn_pwd = input_password;
+  }
+
+  if (char_idx != drawn_char_idx) {
+    tft.setTextSize(2);
+    tft.setTextColor(C_TEXT, C_BAR);
+    tft.setTextPadding(40);
+    tft.drawString(String(charset[char_idx]), 120, 170, 2);
+
+    tft.setTextSize(1);
+    tft.setTextColor(C_MUTED, C_BAR);
+    tft.setTextPadding(20);
+    int max_char = strlen(charset) - 1;
+    int prev_idx = (char_idx > 0) ? (char_idx - 1) : max_char;
+    int next_idx = (char_idx < max_char) ? (char_idx + 1) : 0;
+
+    tft.drawString(String(charset[prev_idx]), 60, 170, 2);
+    tft.drawString(String(charset[next_idx]), 180, 170, 2);
+    tft.setTextPadding(0);
+
+    drawn_char_idx = char_idx;
+  }
+}
+
+// ==========================================
+// HALAMAN 4: KECERAHAN (PROFESIONAL & BEBAS KEDIP)
+// ==========================================
+void draw_brightness() {
+  static int last_bw = -1;
+  if (ui_state != last_ui_state) {
+    tft.fillScreen(C_BG);
+    draw_header("BRIGHTNESS");
+    tft.fillRoundRect(20, 120, 200, 30, 15, C_BAR);
+    last_bw = -1;
+  }
+
+  int percentage = map(lcd_brightness, 5, 255, 0, 100);
+  int barWidth = map(lcd_brightness, 5, 255, 0, 192);
+
+  if (barWidth != last_bw) {
+    if (last_bw != -1 && barWidth < last_bw) {
+      // Menghapus sisa ekor saat menyusut. Pakai fillRect karena menyatu sempurna dgn background C_BAR
+      int erase_x = 24 + barWidth;
+      if (barWidth == 0) erase_x = 24;
+      int clear_start = erase_x - 12;  // Mundur 12px untuk menghapus sisa lengkungan lama
+      if (clear_start < 24) clear_start = 24;
+      int clear_width = (last_bw - barWidth) + 13;
+      tft.fillRect(clear_start, 124, clear_width, 22, C_BAR);
+    }
+
+    // Gambar bagian biru SELALU MEMBULAT Profesional
+    if (barWidth > 0) {
+      tft.fillRoundRect(24, 124, barWidth, 22, 11, C_SEL);
+    }
+
+    tft.setTextDatum(MC_DATUM);
+    tft.setTextColor(C_TEXT, C_BG);
+    tft.setTextPadding(80);
+    tft.drawString(String(percentage) + "%", 120, 180, 4);
+    tft.setTextPadding(0);
+
+    last_bw = barWidth;
+  }
+}
+
+// ==========================================
+// HALAMAN 5: RESET CONFIRMATION
+// ==========================================
+void draw_reset_confirm() {
+  if (ui_state != last_ui_state) {
+    tft.fillScreen(C_BG);
+
+    tft.fillRoundRect(16, 60, 208, 200, 12, C_BAR);
+    tft.fillRoundRect(16, 60, 208, 40, 12, C_DANGER);
+    tft.fillRect(16, 80, 208, 20, C_DANGER);
+
+    tft.setTextDatum(MC_DATUM);
+    tft.setTextColor(C_TEXT, C_DANGER);
+    tft.drawString("WARNING", 120, 80, 2);
+
+    tft.setTextColor(C_TEXT, C_BAR);
+    tft.drawString("Reset System?", 120, 130, 2);
+    tft.setTextColor(C_MUTED, C_BAR);
+    tft.drawString("All data will be lost", 120, 155, 2);
+
+    tft.fillRoundRect(60, 190, 120, 36, 6, C_DANGER);
+    tft.setTextColor(C_TEXT, C_DANGER);
+    tft.drawString("CONFIRM", 120, 208, 2);
+  }
+}
+
+// ==========================================
+// HALAMAN 6: UPLOAD GUIDE
+// ==========================================
+void draw_upload_guide() {
+  if (ui_state != last_ui_state) {
+    tft.fillScreen(C_BG);
+    draw_header("UPLOAD BARCODE");
+
+    tft.fillRoundRect(12, 50, 216, 210, 8, C_BAR);
+    tft.setTextDatum(MC_DATUM);
+
+    if (WiFi.status() == WL_CONNECTED) {
+      tft.setTextColor(C_MUTED, C_BAR);
+      tft.drawString("Connect to same Wi-Fi and", 120, 90, 2);
+      tft.drawString("access this IP address:", 120, 115, 2);
+
+      tft.fillRoundRect(30, 150, 180, 44, 8, C_SEL);
+      tft.setTextColor(C_TEXT, C_SEL);
+      tft.drawString(WiFi.localIP().toString(), 120, 172, 2);
+    } else {
+      tft.setTextColor(C_DANGER, C_BAR);
+      tft.drawString("Wi-Fi Disconnected", 120, 140, 2);
+      tft.setTextColor(C_MUTED, C_BAR);
+      tft.drawString("Connect to Wi-Fi first", 120, 165, 2);
+    }
+  }
+}
+
+// ==========================================
+// HALAMAN 7: SPEAKER VOLUME (PROFESIONAL & BEBAS KEDIP)
+// ==========================================
+void draw_volume() {
+  static int last_vw = -1;
+  if (ui_state != last_ui_state) {
+    tft.fillScreen(C_BG);
+    draw_header("SPEAKER VOLUME");
+    tft.fillRoundRect(20, 120, 200, 30, 15, C_BAR);
+    last_vw = -1;
+  }
+
+  int percentage = audio_volume;
+  int barWidth = map(audio_volume, 0, 100, 0, 192);
+
+  if (barWidth != last_vw) {
+    if (last_vw != -1 && barWidth < last_vw) {
+      int erase_x = 24 + barWidth;
+      if (barWidth == 0) erase_x = 24;
+      int clear_start = erase_x - 12;
+      if (clear_start < 24) clear_start = 24;
+      int clear_width = (last_vw - barWidth) + 13;
+      tft.fillRect(clear_start, 124, clear_width, 22, C_BAR);
+    }
+
+    // Gambar bagian biru SELALU MEMBULAT Profesional
+    if (barWidth > 0) {
+      tft.fillRoundRect(24, 124, barWidth, 22, 11, C_SEL);
+    }
+
+    tft.setTextDatum(MC_DATUM);
+    tft.setTextColor(C_TEXT, C_BG);
+    tft.setTextPadding(80);
+    tft.drawString(String(percentage) + "%", 120, 180, 4);
+    tft.setTextPadding(0);
+
+    last_vw = barWidth;
+  }
+}
+
+void draw_device_status() {
+  if (ui_state != last_ui_state) {
+    tft.fillScreen(C_BG);
+    draw_header("DEVICE STATUS");
+
+    int y_start = 50;
+    int y_step = 38;  // Dipadatkan dari 48 agar 5 kartu muat pas
+
+    // Card 1: Device ID
+    tft.fillRoundRect(12, y_start, 216, 32, 6, C_BAR);
+    tft.setTextColor(C_MUTED, C_BAR);
+    tft.setTextDatum(ML_DATUM);
+    tft.drawString("Device ID:", 22, y_start + 16, 2);
+    tft.setTextColor(C_TEXT, C_BAR);
+    tft.setTextDatum(MR_DATUM);
+    tft.drawString(MQTT_USER, 218, y_start + 16, 2);
+
+    // Card 2: Firmware Version
+    tft.fillRoundRect(12, y_start + y_step, 216, 32, 6, C_BAR);
+    tft.setTextColor(C_MUTED, C_BAR);
+    tft.setTextDatum(ML_DATUM);
+    tft.drawString("FW Version:", 22, y_start + y_step + 16, 2);
+    tft.setTextColor(C_TEXT, C_BAR);
+    tft.setTextDatum(MR_DATUM);
+    tft.drawString(FW_VERSION, 218, y_start + y_step + 16, 2);
+
+    // Card 3: MQTT Broker
+    tft.fillRoundRect(12, y_start + (y_step * 2), 216, 32, 6, C_BAR);
+    tft.setTextColor(C_MUTED, C_BAR);
+    tft.setTextDatum(ML_DATUM);
+    tft.drawString("MQTT Broker:", 22, y_start + (y_step * 2) + 16, 2);
+
+    tft.setTextDatum(MR_DATUM);
+    tft.setTextPadding(105);
+    if (is_mqtt_connected()) {
+      tft.setTextColor(C_SUCCESS, C_BAR);
+      tft.drawString("Connected", 218, y_start + (y_step * 2) + 16, 2);
+    } else {
+      tft.setTextColor(C_DANGER, C_BAR);
+      tft.drawString("Disconnected", 218, y_start + (y_step * 2) + 16, 2);
+    }
+    tft.setTextPadding(0);
+
+    // Card 4: QRIS Type
+    tft.fillRoundRect(12, y_start + (y_step * 3), 216, 32, 6, C_BAR);
+    tft.setTextColor(C_MUTED, C_BAR);
+    tft.setTextDatum(ML_DATUM);
+    tft.drawString("QRIS Type:", 22, y_start + (y_step * 3) + 16, 2);
+    tft.setTextColor(C_TEXT, C_BAR);
+    tft.setTextDatum(MR_DATUM);
+    tft.drawString("Static Qris", 218, y_start + (y_step * 3) + 16, 2);  // Dummy text
+
+    // Card 5: Merchant / Bank
+    tft.fillRoundRect(12, y_start + (y_step * 4), 216, 32, 6, C_BAR);
+    tft.setTextColor(C_MUTED, C_BAR);
+    tft.setTextDatum(ML_DATUM);
+    tft.drawString("Merchant:", 22, y_start + (y_step * 4) + 16, 2);
+    tft.setTextColor(C_TEXT, C_BAR);
+    tft.setTextDatum(MR_DATUM);
+    tft.drawString("Inside Studio", 218, y_start + (y_step * 4) + 16, 2);  // Dummy text
+
+    // Card 6: Info Bank
+    tft.fillRoundRect(12, y_start + (y_step * 5), 216, 32, 6, C_BAR);
+    tft.setTextColor(C_MUTED, C_BAR);
+    tft.setTextDatum(ML_DATUM);
+    tft.drawString("Provider:", 22, y_start + (y_step * 5) + 16, 2);
+    tft.setTextColor(C_TEXT, C_BAR);
+    tft.setTextDatum(MR_DATUM);
+    tft.drawString("GoBiz", 218, y_start + (y_step * 5) + 16, 2);  // Teks bank
+    tft.setTextDatum(TL_DATUM);
+  }
+}
+
+// ==========================================
+// POPUPS
+// ==========================================
+void draw_disconnect_popup() {
+  tft.fillRoundRect(20, 100, 200, 120, 12, C_BAR);
+  tft.setTextDatum(MC_DATUM);
+  tft.setTextColor(C_TEXT, C_BAR);
+  tft.drawString("Disconnect WiFi?", 120, 135, 2);
+
+  tft.fillRoundRect(60, 165, 120, 34, 6, C_DANGER);
+  tft.setTextColor(C_TEXT, C_DANGER);
+  tft.drawString("DISCONNECT", 120, 182, 2);
+}
+
+void draw_popup() {
+  tft.fillRoundRect(30, 130, 180, 60, 8, C_SEL);
+  tft.setTextDatum(MC_DATUM);
+  tft.setTextColor(C_TEXT, C_SEL);
+  tft.drawString(popup_msg, 120, 160, 2);
+}
+
+// ==========================================
+// MESIN LOGIKA STATE
+// ==========================================
+void update_ui() {
+  if (spi_mutex != NULL) xSemaphoreTake(spi_mutex, portMAX_DELAY);
+  static int last_monitored_ui_state = -1;
+
+  if (last_monitored_ui_state == 6 && ui_state != 6) stop_web_server();
+  last_monitored_ui_state = ui_state;
+
+  bool valid_action = false;
+
+  bool is_connected = (WiFi.status() == WL_CONNECTED);
+  static bool last_is_connected = false;
+  if (is_connected != last_is_connected) {
+    if (ui_state != 0) force_redraw = true;
+    last_is_connected = is_connected;
+  }
+
+  bool mqtt_conn = is_mqtt_connected();
+  static bool last_mqtt_conn = false;
+  if (mqtt_conn != last_mqtt_conn) {
+    if (ui_state == 8) force_redraw = true;
+    last_mqtt_conn = mqtt_conn;
+  }
+
+  bool dyn_active = false;
+  char dyn_order_copy[64] = "";
+  time_t dyn_exp_copy = 0;
+  portENTER_CRITICAL(&qr_mux);
+  if (dyn_qr_active) {
+    dyn_active = true;
+    strncpy(dyn_order_copy, dyn_order_id, sizeof(dyn_order_copy));
+    dyn_exp_copy = dyn_qr_expires;
+  }
+  portEXIT_CRITICAL(&qr_mux);
+
+  if (dyn_active && dyn_exp_copy > 0 && time(nullptr) >= dyn_exp_copy) {
+    Serial.println("[QR] QR dinamis kedaluwarsa, kembali ke tampilan idle.");
+    clear_dynamic_qr();
+    dyn_active = false;
+    if (ui_state == 0) force_redraw = true;
+  }
+
+  if (ui_state == 0 && dyn_active && dyn_exp_copy > 0 && !is_popup && !is_disconnect_popup && !force_redraw) {
+    if (millis() - last_qr_footer_ms >= 1000) {
+      last_qr_footer_ms = millis();
+      draw_dynamic_qr_footer(dyn_order_copy, dyn_exp_copy);
+    }
+  }
+
+  // NTP Jam Header
+  static unsigned long last_time_update = 0;
+  if (millis() - last_time_update > 60000 && is_connected && ui_state != 0) {
+    last_time_update = millis();
+    if (ui_state == 1) draw_header("MAIN MENU");
+    else if (ui_state == 2) draw_header("WIFI NETWORKS");
+    else if (ui_state == 3) draw_header("PASSWORD");
+    else if (ui_state == 4) draw_header("BRIGHTNESS");
+    else if (ui_state == 6) draw_header("UPLOAD BARCODE");
+    else if (ui_state == 7) draw_header("SPEAKER VOLUME");
+    else if (ui_state == 8) draw_header("DEVICE STATUS");
+  }
+
+  if (ui_state == 2 && is_scanning) {
+    int16_t scan_res = WiFi.scanComplete();
+    if (scan_res >= 0) {
+      is_scanning = false;
+      wifi_count = scan_res;
+      wifi_index = 0;
+      wifi_scroll = 0;
+      force_redraw = true;
+    } else if (scan_res == WIFI_SCAN_FAILED) {
+      is_scanning = false;
+      wifi_count = 0;
+      force_redraw = true;
+    }
+  }
+
+  if (is_disconnect_popup) {
+    if (btn_back_pressed) {
+      valid_action = true;
+      is_disconnect_popup = false;
+      force_redraw = true;
+      last_ui_state = -1;
+    } else if (btn_ok_pressed) {
+      valid_action = true;
+      is_disconnect_popup = false;
+      WiFi.disconnect();
+      ui_state = 1;
+      force_redraw = true;
+      last_ui_state = -1;
+    }
+    clear_button_flags();
+  } else if (is_popup) {
+    if (millis() - popup_timer > 2000) {
+      is_popup = false;
+      force_redraw = true;
+      last_ui_state = -1;
+    } else clear_button_flags();
+  } else {
+    // --- STATE 0: QRIS ---
+    if (ui_state == 0) {
+      // HANYA TOMBOL BACK YANG BISA MASUK MENU UTAMA!
+      if (btn_back_pressed) {
+        valid_action = true;
+        tft.fillScreen(TFT_BLACK);  // BILAS LAYAR DULU: Solusi ampuh usir ghosting/burn-in LCD
+        ui_state = 1;
+        menu_index = 0;
+        menu_scroll = 0;
+        force_redraw = true;
+      }
+    }
+    // --- STATE 1: MENU UTAMA ---
+    else if (ui_state == 1) {
+      if (btn_down_pressed || btn_up_pressed || btn_back_pressed || btn_ok_pressed) {
+        valid_action = true;
+      }
+      if (btn_down_pressed) {
+        menu_index++;
+        if (menu_index > 5) {
+          menu_index = 0;
+          menu_scroll = 0;
+        } else if (menu_index >= menu_scroll + 5) {
+          menu_scroll++;
+        }
+        force_redraw = true;
+      }
+      if (btn_up_pressed) {
+        menu_index--;
+        if (menu_index < 0) {
+          menu_index = 5;
+          menu_scroll = 1;
+        } else if (menu_index < menu_scroll) {
+          menu_scroll--;
+        }
+        force_redraw = true;
+      }
+      if (btn_back_pressed) {
+        ui_state = 0;
+        force_redraw = true;
+      }
+      if (btn_ok_pressed) {
+        if (menu_index == 0) {
+          ui_state = 2;
+          is_scanning = true;
+          WiFi.mode(WIFI_STA);
+          if (WiFi.status() != WL_CONNECTED) {
+            WiFi.disconnect();
+            delay(100);
+          }
+          WiFi.scanNetworks(true);
+          force_redraw = true;
+        } else if (menu_index == 1) {
+          ui_state = 7;
+          force_redraw = true;
+        } else if (menu_index == 2) {
+          ui_state = 4;
+          force_redraw = true;
+        } else if (menu_index == 3) {
+          ui_state = 6;
+          start_web_server();
+          force_redraw = true;
+        } else if (menu_index == 4) {
+          ui_state = 8;
+          force_redraw = true;
+        } else if (menu_index == 5) {
+          ui_state = 5;
+          force_redraw = true;
+        }
+      }
+    }
+    // --- STATE 2: WIFI SCANNER ---
+    else if (ui_state == 2) {
+      if (btn_back_pressed) {
+        valid_action = true;
+        if (is_scanning) {
+          WiFi.scanDelete();
+          is_scanning = false;
+        }
+        ui_state = 1;
+        force_redraw = true;
+      }
+      if (!is_scanning && wifi_count > 0) {
+        if (btn_down_pressed || btn_up_pressed || btn_ok_pressed) {
+          valid_action = true;
+        }
+        if (btn_down_pressed) {
+          wifi_index++;
+          if (wifi_index >= wifi_count) wifi_index = wifi_count - 1;
+          if (wifi_index >= wifi_scroll + 5) wifi_scroll++;
+          force_redraw = true;
+        }
+        if (btn_up_pressed) {
+          wifi_index--;
+          if (wifi_index < 0) wifi_index = 0;
+          if (wifi_index < wifi_scroll) wifi_scroll--;
+          force_redraw = true;
+        }
+        if (btn_ok_pressed) {
+          selected_ssid = WiFi.SSID(wifi_index);
+          String saved_ssid = prefs.getString("wifi_ssid", "");
+          if (WiFi.status() == WL_CONNECTED && selected_ssid == WiFi.SSID()) {
+            is_disconnect_popup = true;
+            force_redraw = true;
+          } else if (selected_ssid == saved_ssid) {
+            WiFi.disconnect();
+            WiFi.begin(selected_ssid.c_str(), prefs.getString("wifi_pass", "").c_str());
+            ui_state = 1;
+            force_redraw = true;
+          } else if (WiFi.encryptionType(wifi_index) == WIFI_AUTH_OPEN) {
+            prefs.putString("wifi_ssid", selected_ssid);
+            prefs.putString("wifi_pass", "");
+            WiFi.disconnect();
+            WiFi.begin(selected_ssid.c_str());
+            ui_state = 1;
+            force_redraw = true;
+          } else {
+            input_password = "";
+            char_idx = 0;
+            ui_state = 3;
+            force_redraw = true;
+          }
+        }
+      }
+    }
+    // --- STATE 3: KEYBOARD ---
+    else if (ui_state == 3) {
+      if (btn_up_pressed || btn_down_pressed || btn_ok_pressed || btn_ok_long_pressed || btn_back_pressed || btn_back_long_pressed) {
+        valid_action = true;
+      }
+      int max_char = strlen(charset) - 1;
+      if (btn_up_pressed) {
+        char_idx++;
+        if (char_idx > max_char) char_idx = 0;
+        force_redraw = true;
+      }
+      if (btn_down_pressed) {
+        char_idx--;
+        if (char_idx < 0) char_idx = max_char;
+        force_redraw = true;
+      }
+      if (btn_ok_long_pressed) {
+        prefs.putString("wifi_ssid", selected_ssid);
+        prefs.putString("wifi_pass", input_password);
+        WiFi.disconnect();
+        WiFi.begin(selected_ssid.c_str(), input_password.c_str());
+        ui_state = 1;
+        force_redraw = true;
+      } else if (btn_ok_pressed) {
+        if (input_password.length() < 30) input_password += charset[char_idx];
+        force_redraw = true;
+      }
+      if (btn_back_long_pressed) {
+        ui_state = 2;
+        force_redraw = true;
+      } else if (btn_back_pressed) {
+        if (input_password.length() > 0) {
+          input_password.remove(input_password.length() - 1);
+        } else {
+          ui_state = 2;
+        }
+        force_redraw = true;
+      }
+    }
+    // --- STATE 4: BRIGHTNESS ---
+    else if (ui_state == 4) {
+      if (btn_down_pressed || btn_up_pressed || btn_back_pressed) {
+        valid_action = true;
+      }
+      if (btn_down_pressed) {
+        lcd_brightness -= 25;
+        if (lcd_brightness < 5) lcd_brightness = 5;
+        ledcWrite(TFT_LED, lcd_brightness);
+        force_redraw = true;
+      }
+      if (btn_up_pressed) {
+        lcd_brightness += 25;
+        if (lcd_brightness > 255) lcd_brightness = 255;
+        ledcWrite(TFT_LED, lcd_brightness);
+        force_redraw = true;
+      }
+      if (btn_back_pressed) {
+        prefs.putInt("brightness", lcd_brightness);
+        ui_state = 1;
+        force_redraw = true;
+      }
+    }
+    // --- STATE 5: RESET ---
+    else if (ui_state == 5) {
+      if (btn_back_pressed || btn_ok_pressed) {
+        valid_action = true;
+      }
+      if (btn_back_pressed) {
+        ui_state = 1;
+        force_redraw = true;
+      }
+      if (btn_ok_pressed) {
+        tft.fillScreen(C_BG);
+        tft.setTextColor(C_SUCCESS, C_BG);
+        tft.setTextDatum(MC_DATUM);
+        tft.drawString("Resetting...", 120, 160, 2);
+
+        play_reset_sound_blocking();  // Pastikan suara reset terputar sampai selesai
+
+        prefs.clear();
+        if (LittleFS.exists("/qris.jpg")) LittleFS.remove("/qris.jpg");
+        ESP.restart();
+      }
+    }
+    // --- STATE 6: UPLOAD ---
+    else if (ui_state == 6) {
+      if (btn_back_pressed) {
+        valid_action = true;
+        ui_state = 1;
+        force_redraw = true;
+      }
+    }
+    // --- STATE 7: VOLUME ---
+    else if (ui_state == 7) {
+      if (btn_down_pressed || btn_up_pressed || btn_back_pressed) {
+        valid_action = true;
+      }
+      if (btn_down_pressed) {
+        audio_volume -= 10;
+        if (audio_volume < 0) audio_volume = 0;
+        set_audio_volume(audio_volume);
+        force_redraw = true;
+      }
+      if (btn_up_pressed) {
+        audio_volume += 10;
+        if (audio_volume > 100) audio_volume = 100;
+        set_audio_volume(audio_volume);
+        force_redraw = true;
+      }
+      if (btn_back_pressed) {
+        prefs.putInt("volume", audio_volume);
+        ui_state = 1;
+        force_redraw = true;
+      }
+    }
+    // --- STATE 8: DEVICE STATUS ---
+    else if (ui_state == 8) {
+      if (btn_back_pressed) {
+        valid_action = true;
+        ui_state = 1;
+        force_redraw = true;
+      }
+    }
+  }
+
+  if (valid_action) {
+    play_keybeep_sound();
+  }
+
+  if (force_redraw) {
+    if (ui_state == 0) display_qris();
+    else if (ui_state == 1) draw_menu();
+    else if (ui_state == 2) draw_wifi_scanner();
+    else if (ui_state == 3) draw_keyboard();
+    else if (ui_state == 4) draw_brightness();
+    else if (ui_state == 5) draw_reset_confirm();
+    else if (ui_state == 6) draw_upload_guide();
+    else if (ui_state == 7) draw_volume();
+    else if (ui_state == 8) draw_device_status();
+
+    if (is_disconnect_popup) draw_disconnect_popup();
+    else if (is_popup) draw_popup();
+
+    last_ui_state = ui_state;
+    force_redraw = false;
+  }
+  clear_button_flags();
+  if (spi_mutex != NULL) xSemaphoreGive(spi_mutex);
+}
