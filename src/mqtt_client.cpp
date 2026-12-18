@@ -9,6 +9,7 @@
 #include "audio_control.h"
 #include "buzzer_control.h"
 #include "lcd_control.h"
+#include "ota_control.h"
 
 // Gabungan sertifikat Let's Encrypt: ISRG Root X1 + ISRG Root X2
 static const char* QRISPAY_CA_CERT = R"PEM(
@@ -83,6 +84,11 @@ static time_t parse_iso8601_utc(const char* iso) {
 }
 
 void mqttCallback(char* topic, byte* payload, unsigned int length) {
+  if (is_ota_active()) {
+    Serial.println("[MQTT] Mode OTA aktif, pesan MQTT diabaikan sementara.");
+    return;
+  }
+
   Serial.print("[MQTT] Pesan diterima di topik: ");
   Serial.println(topic);
 
@@ -214,6 +220,9 @@ static bool reconnectMqtt() {
 }
 
 void mqtt_loop() {
+  if (is_ota_active()) {
+    return;
+  }
   if (WiFi.status() == WL_CONNECTED) {
     bool conn = mqttClient.connected();
     mqtt_connected_flag = conn;

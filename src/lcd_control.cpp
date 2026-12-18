@@ -4,6 +4,7 @@
 #include "web_server.h"
 #include "audio_control.h"
 #include "mqtt_client.h"
+#include "ota_control.h"
 #include <Arduino.h>
 #include <SPI.h>
 #include <WiFi.h>
@@ -47,8 +48,13 @@ int16_t wifi_scroll = 0;
 
 String selected_ssid = "";
 String input_password = "";
-const char charset[] = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!@#$%^&*_-+.";
-int char_idx = 0;
+const char* kb_pages[3] = {
+  "abcdefghijklmnopqrstuvwxyz_-",
+  "ABCDEFGHIJKLMNOPQRSTUVWXYZ.@",
+  "1234567890!@#$%^&*()_-+=/:?."
+};
+int kb_page = 0;
+int kb_idx = 0;
 
 bool is_popup = false;
 unsigned long popup_timer = 0;
@@ -379,7 +385,16 @@ void draw_menu() {
     drawn_index = -1;
   }
 
-  String menu_items[6] = { "WiFi Settings", "Speaker Volume", "Display Brightness", "Upload Barcode", "Device Status", "System Reset" };
+  const int menu_count = 7;
+  String menu_items[menu_count] = {
+    "WiFi Settings",
+    "Speaker Volume",
+    "Display Brightness",
+    "Upload Barcode",
+    "Device Status",
+    "Update Firmware",
+    "System Reset"
+  };
   tft.setTextFont(2);
   tft.setTextDatum(ML_DATUM);
 
@@ -387,7 +402,7 @@ void draw_menu() {
     int list_idx = menu_scroll + i;
     int x = 12, y = 45 + (i * 48), w = 216, h = 40;
 
-    if (list_idx < 6) {
+    if (list_idx < menu_count) {
       bool is_selected = (list_idx == menu_index);
 
       bool need_redraw = (drawn_scroll != menu_scroll) || (drawn_index == -1) || (is_selected && drawn_index != list_idx) || (!is_selected && drawn_index == list_idx);
@@ -500,58 +515,110 @@ void draw_wifi_scanner() {
 }
 
 // ==========================================
-// HALAMAN 3: KEYBOARD PASSWORD
+// HALAMAN 3: KEYBOARD PASSWORD (GRID VISUAL)
 // ==========================================
+static void draw_kb_tabs(int active_page) {
+  const char* tab_labels[3] = { "abc", "ABC", "123/#" };
+  for (int t = 0; t < 3; t++) {
+    int tx = 10 + (t * 75);
+    bool is_act = (t == active_page);
+    uint16_t bg = is_act ? C_SEL : C_BAR;
+    uint16_t fg = is_act ? C_TEXT : C_MUTED;
+    tft.fillRoundRect(tx, 90, 70, 22, 6, bg);
+    tft.setTextDatum(MC_DATUM);
+    tft.setTextColor(fg, bg);
+    tft.drawString(tab_labels[t], tx + 35, 101, 2);
+  }
+}
+
+static void draw_kb_item(int idx, int page, bool selected) {
+  if (idx < 0 || idx >= 32) return;
+
+  if (idx < 28) {
+    int row = idx / 7;
+    int col = idx % 7;
+    int x = 10 + (col * 32);
+    int y = 120 + (row * 36);
+    uint16_t bg = selected ? C_SEL : C_BAR;
+    tft.fillRoundRect(x, y, 29, 32, 5, bg);
+    tft.setTextDatum(MC_DATUM);
+    tft.setTextColor(C_TEXT, bg);
+    char ch[2] = { kb_pages[page][idx], '\0' };
+    tft.drawString(ch, x + 14, y + 16, 2);
+    return;
+  }
+
+  static const int act_x[4] = { 10, 64, 120, 174 };
+  static const int act_w[4] = { 50, 52, 50, 56 };
+  int a = idx - 28;
+  const char* mode_next[3] = { "ABC", "123", "abc" };
+  const char* label = (a == 0) ? mode_next[page] : (a == 1 ? "SPC" : (a == 2 ? "DEL" : "JOIN"));
+
+  uint16_t bg = selected ? C_SEL : (a == 3 ? C_SUCCESS : C_BAR);
+  tft.fillRoundRect(act_x[a], 266, act_w[a], 32, 6, bg);
+  if (selected) {
+    tft.drawRoundRect(act_x[a], 266, act_w[a], 32, 6, C_TEXT);
+  }
+  tft.setTextDatum(MC_DATUM);
+  tft.setTextColor(C_TEXT, bg);
+  tft.drawString(label, act_x[a] + (act_w[a] / 2), 282, 2);
+}
+
 void draw_keyboard() {
-  static int drawn_char_idx = -1;
+  static int drawn_kb_idx = -1;
+  static int drawn_kb_page = -1;
   static String drawn_pwd = "";
+  static bool pwd_init = false;
 
   if (ui_state != last_ui_state) {
     tft.fillScreen(C_BG);
     draw_header("PASSWORD");
+
+    String ssid_lbl = "WiFi: " + selected_ssid;
+    if (ssid_lbl.length() > 28) ssid_lbl = ssid_lbl.substring(0, 26) + "..";
     tft.setTextDatum(MC_DATUM);
     tft.setTextColor(C_MUTED, C_BG);
-    tft.drawString(selected_ssid, 120, 50, 2);
+    tft.drawString(ssid_lbl, 120, 42, 2);
 
-    tft.fillRoundRect(12, 65, 216, 40, 6, C_BAR);
-    tft.fillRoundRect(12, 140, 216, 60, 8, C_BAR);
+    tft.fillRoundRect(10, 54, 220, 30, 6, C_BAR);
 
+    tft.setTextFont(1);
     tft.setTextColor(C_MUTED, C_BG);
-    tft.drawString("Hold SELECT to Save", 120, 225, 2);
+    tft.drawString("OK:Type  BACK:Del  Hold OK:Join", 120, 310);
 
-    drawn_char_idx = -1;
+    drawn_kb_idx = -1;
+    drawn_kb_page = -1;
     drawn_pwd = "";
+    pwd_init = false;
   }
 
-  tft.setTextDatum(MC_DATUM);
-
-  if (input_password != drawn_pwd || drawn_pwd == "") {
+  if (!pwd_init || input_password != drawn_pwd) {
+    tft.fillRoundRect(10, 54, 220, 30, 6, C_BAR);
+    String vis = input_password;
+    if (vis.length() > 22) {
+      vis = ".." + vis.substring(vis.length() - 20);
+    }
+    vis += "_";
+    tft.setTextDatum(ML_DATUM);
     tft.setTextColor(C_TEXT, C_BAR);
-    tft.setTextPadding(200);
-    tft.drawString(input_password, 120, 85, 2);
-    tft.setTextPadding(0);
+    tft.drawString(vis, 18, 69, 2);
     drawn_pwd = input_password;
+    pwd_init = true;
   }
 
-  if (char_idx != drawn_char_idx) {
-    tft.setTextSize(2);
-    tft.setTextColor(C_TEXT, C_BAR);
-    tft.setTextPadding(40);
-    tft.drawString(String(charset[char_idx]), 120, 170, 2);
-
-    tft.setTextSize(1);
-    tft.setTextColor(C_MUTED, C_BAR);
-    tft.setTextPadding(20);
-    int max_char = strlen(charset) - 1;
-    int prev_idx = (char_idx > 0) ? (char_idx - 1) : max_char;
-    int next_idx = (char_idx < max_char) ? (char_idx + 1) : 0;
-
-    tft.drawString(String(charset[prev_idx]), 60, 170, 2);
-    tft.drawString(String(charset[next_idx]), 180, 170, 2);
-    tft.setTextPadding(0);
-
-    drawn_char_idx = char_idx;
+  if (drawn_kb_page != kb_page) {
+    draw_kb_tabs(kb_page);
+    for (int i = 0; i < 32; i++) {
+      draw_kb_item(i, kb_page, i == kb_idx);
+    }
+    drawn_kb_page = kb_page;
+    drawn_kb_idx = kb_idx;
+  } else if (drawn_kb_idx != kb_idx) {
+    if (drawn_kb_idx >= 0) draw_kb_item(drawn_kb_idx, kb_page, false);
+    draw_kb_item(kb_idx, kb_page, true);
+    drawn_kb_idx = kb_idx;
   }
+  tft.setTextDatum(TL_DATUM);
 }
 
 // ==========================================
@@ -713,7 +780,7 @@ void draw_device_status() {
     tft.drawString("FW Version:", 22, y_start + y_step + 16, 2);
     tft.setTextColor(C_TEXT, C_BAR);
     tft.setTextDatum(MR_DATUM);
-    tft.drawString(FW_VERSION, 218, y_start + y_step + 16, 2);
+    tft.drawString(get_fw_version(), 218, y_start + y_step + 16, 2);
 
     // Card 3: MQTT Broker
     tft.fillRoundRect(12, y_start + (y_step * 2), 216, 32, 6, C_BAR);
@@ -763,6 +830,236 @@ void draw_device_status() {
 }
 
 // ==========================================
+// HALAMAN 9: UPDATE FIRMWARE (OTA)
+// ==========================================
+static int ota_wait_step = 0;
+static unsigned long ota_wait_last_ms = 0;
+static unsigned long ota_auth_warn_until = 0;
+static int ota_last_pct = -1;
+static int ota_last_bar_w = -1;
+static int ota_anim_pos = 0;
+static int ota_anim_dir = 1;
+static unsigned long ota_last_anim_ms = 0;
+
+void draw_ota_waiting_anim() {
+  if (WiFi.status() != WL_CONNECTED) return;
+
+  const char* dots[4] = { "", ".", "..", "..." };
+  tft.setTextDatum(MC_DATUM);
+  tft.setTextColor(C_SUCCESS, C_BAR);
+  tft.setTextPadding(180);
+  tft.drawString(String("Waiting Packet") + dots[ota_wait_step % 4], 120, 62, 2);
+  tft.setTextPadding(0);
+
+  tft.fillRect(16, 74, 208, 22, C_BAR);
+  for (int i = 0; i < 4; i++) {
+    int cx = 96 + (i * 16);
+    uint16_t col = (i == (ota_wait_step % 4)) ? C_SEL : C_BG;
+    tft.fillCircle(cx, 84, 4, col);
+  }
+  tft.setTextDatum(TL_DATUM);
+
+  ota_wait_step = (ota_wait_step + 1) % 4;
+}
+
+void draw_update_firmware() {
+  if (ui_state != last_ui_state) {
+    tft.fillScreen(C_BG);
+    draw_header("UPDATE FIRMWARE");
+    ota_wait_step = 0;
+    ota_wait_last_ms = millis();
+    ota_auth_warn_until = 0;
+
+    if (WiFi.status() == WL_CONNECTED) {
+      // Card 1: Status Waiting Packet
+      tft.fillRoundRect(12, 44, 216, 56, 8, C_BAR);
+      draw_ota_waiting_anim();
+
+      // Card 2: Hostname & IP:Port
+      tft.fillRoundRect(12, 110, 216, 66, 8, C_BAR);
+      tft.setTextDatum(ML_DATUM);
+      tft.setTextColor(C_MUTED, C_BAR);
+      tft.drawString("Host:", 22, 128, 2);
+      tft.drawString("IP:", 22, 156, 2);
+
+      tft.setTextDatum(MR_DATUM);
+      tft.setTextColor(C_TEXT, C_BAR);
+      tft.drawString(String(get_ota_hostname()) + ".local", 218, 128, 2);
+      tft.drawString(WiFi.localIP().toString() + ":" + String(get_ota_port()), 218, 156, 2);
+
+      // Card 3: OTA Password
+      tft.fillRoundRect(12, 186, 216, 68, 8, C_SEL);
+      tft.setTextDatum(MC_DATUM);
+      tft.setTextColor(C_TEXT, C_SEL);
+      tft.drawString("OTA Password", 120, 204, 2);
+      const char* pwd = get_ota_password();
+      int pwd_font = (strlen(pwd) <= 10) ? 4 : 2;
+      tft.drawString(pwd, 120, 232, pwd_font);
+
+      // Footer
+      tft.setTextColor(C_MUTED, C_BG);
+      tft.drawString("Upload via Arduino IDE", 120, 276, 2);
+      tft.drawString("Press BACK to cancel", 120, 298, 2);
+    } else {
+      tft.fillRoundRect(12, 50, 216, 210, 8, C_BAR);
+      tft.setTextDatum(MC_DATUM);
+      tft.setTextColor(C_DANGER, C_BAR);
+      tft.drawString("Wi-Fi Disconnected", 120, 135, 2);
+      tft.setTextColor(C_MUTED, C_BAR);
+      tft.drawString("Connect to Wi-Fi first", 120, 162, 2);
+
+      tft.setTextColor(C_MUTED, C_BG);
+      tft.drawString("Press BACK to cancel", 120, 292, 2);
+    }
+    tft.setTextDatum(TL_DATUM);
+  }
+}
+
+void draw_ota_transfer_start() {
+  ota_last_pct = -1;
+  ota_last_bar_w = -1;
+  ota_anim_pos = 0;
+  ota_anim_dir = 1;
+  ota_last_anim_ms = millis();
+
+  if (spi_mutex != NULL) xSemaphoreTake(spi_mutex, portMAX_DELAY);
+
+  tft.fillScreen(C_BG);
+  draw_header("UPDATING FIRMWARE");
+
+  tft.fillRoundRect(12, 48, 216, 236, 12, C_BAR);
+
+  tft.setTextDatum(MC_DATUM);
+  tft.setTextColor(C_TEXT, C_BAR);
+  tft.drawString("Receiving Packet...", 120, 76, 2);
+
+  // Track animasi transfer
+  tft.fillRoundRect(30, 102, 180, 14, 7, C_BG);
+  tft.fillRoundRect(33, 105, 42, 8, 4, C_SEL);
+
+  // Track progress bar utama
+  tft.fillRoundRect(24, 156, 192, 26, 13, C_BG);
+
+  tft.setTextColor(C_TEXT, C_BAR);
+  tft.drawString("0%", 120, 208, 4);
+
+  tft.setTextColor(C_MUTED, C_BAR);
+  tft.drawString("Starting transfer...", 120, 238, 2);
+
+  tft.setTextColor(tft.color565(245, 158, 11), C_BAR);
+  tft.drawString("Do not power off!", 120, 266, 2);
+
+  tft.setTextDatum(TL_DATUM);
+
+  if (spi_mutex != NULL) xSemaphoreGive(spi_mutex);
+}
+
+void draw_ota_transfer_progress(unsigned int progress, unsigned int total) {
+  int pct = (total > 0) ? (int)((progress * 100ULL) / total) : 0;
+  if (pct > 100) pct = 100;
+  int bar_w = (total > 0) ? (int)((progress * 186ULL) / total) : 0;
+  if (bar_w > 186) bar_w = 186;
+
+  unsigned long now = millis();
+  bool anim_due = (now - ota_last_anim_ms >= 80);
+  bool bar_due = (pct != ota_last_pct || bar_w != ota_last_bar_w);
+  if (!anim_due && !bar_due) return;
+
+  if (spi_mutex != NULL) xSemaphoreTake(spi_mutex, portMAX_DELAY);
+
+  if (anim_due) {
+    ota_last_anim_ms = now;
+    tft.fillRoundRect(30, 102, 180, 14, 7, C_BG);
+    ota_anim_pos += (ota_anim_dir * 12);
+    if (ota_anim_pos >= 132) {
+      ota_anim_pos = 132;
+      ota_anim_dir = -1;
+    } else if (ota_anim_pos <= 0) {
+      ota_anim_pos = 0;
+      ota_anim_dir = 1;
+    }
+    tft.fillRoundRect(33 + ota_anim_pos, 105, 42, 8, 4, C_SEL);
+  }
+
+  if (bar_due) {
+    if (bar_w >= 18) {
+      tft.fillRoundRect(27, 159, bar_w, 20, 10, C_SEL);
+    } else if (bar_w > 0) {
+      tft.fillRoundRect(27, 159, 18, 20, 10, C_SEL);
+    }
+
+    if (pct != ota_last_pct) {
+      tft.setTextDatum(MC_DATUM);
+      tft.setTextColor(C_TEXT, C_BAR);
+      tft.setTextPadding(80);
+      tft.drawString(String(pct) + "%", 120, 208, 4);
+
+      if (total > 0) {
+        unsigned int kb_done = progress / 1024U;
+        unsigned int kb_total = total / 1024U;
+        tft.setTextColor(C_MUTED, C_BAR);
+        tft.setTextPadding(180);
+        tft.drawString(String(kb_done) + " / " + String(kb_total) + " KB", 120, 238, 2);
+      }
+      tft.setTextPadding(0);
+      tft.setTextDatum(TL_DATUM);
+      ota_last_pct = pct;
+    }
+    ota_last_bar_w = bar_w;
+  }
+
+  if (spi_mutex != NULL) xSemaphoreGive(spi_mutex);
+}
+
+void draw_ota_transfer_end() {
+  if (spi_mutex != NULL) xSemaphoreTake(spi_mutex, portMAX_DELAY);
+
+  tft.setTextDatum(MC_DATUM);
+  tft.setTextColor(C_SUCCESS, C_BAR);
+  tft.setTextPadding(190);
+  tft.drawString("Update Complete!", 120, 76, 2);
+  tft.setTextPadding(0);
+
+  tft.fillRoundRect(30, 102, 180, 14, 7, C_BG);
+  tft.fillRoundRect(33, 105, 174, 8, 4, C_SUCCESS);
+
+  tft.fillRoundRect(27, 159, 186, 20, 10, C_SUCCESS);
+
+  tft.setTextColor(C_SUCCESS, C_BAR);
+  tft.setTextPadding(80);
+  tft.drawString("100%", 120, 208, 4);
+
+  tft.setTextColor(C_TEXT, C_BAR);
+  tft.setTextPadding(180);
+  tft.drawString("Restarting device...", 120, 266, 2);
+  tft.setTextPadding(0);
+  tft.setTextDatum(TL_DATUM);
+
+  if (spi_mutex != NULL) xSemaphoreGive(spi_mutex);
+}
+
+void draw_ota_notice(const char* title, bool redraw_full_page) {
+  if (spi_mutex != NULL) xSemaphoreTake(spi_mutex, portMAX_DELAY);
+
+  if (redraw_full_page) {
+    last_ui_state = -1;
+    draw_update_firmware();
+    last_ui_state = ui_state;
+  }
+
+  ota_auth_warn_until = millis() + 4000;
+  tft.fillRoundRect(12, 44, 216, 56, 8, C_BAR);
+  tft.setTextDatum(MC_DATUM);
+  tft.setTextColor(C_DANGER, C_BAR);
+  tft.drawString(title ? title : "OTA Error!", 120, 62, 2);
+  tft.setTextColor(C_MUTED, C_BAR);
+  tft.drawString("Upload again in Arduino IDE", 120, 82, 2);
+  tft.setTextDatum(TL_DATUM);
+
+  if (spi_mutex != NULL) xSemaphoreGive(spi_mutex);
+}
+
+// ==========================================
 // POPUPS
 // ==========================================
 void draw_disconnect_popup() {
@@ -791,6 +1088,7 @@ void update_ui() {
   static int last_monitored_ui_state = -1;
 
   if (last_monitored_ui_state == 6 && ui_state != 6) stop_web_server();
+  if (last_monitored_ui_state == 9 && ui_state != 9) stop_ota();
   last_monitored_ui_state = ui_state;
 
   bool valid_action = false;
@@ -799,6 +1097,14 @@ void update_ui() {
   static bool last_is_connected = false;
   if (is_connected != last_is_connected) {
     if (ui_state != 0) force_redraw = true;
+    if (ui_state == 9) {
+      if (is_connected) {
+        start_ota();
+      } else {
+        stop_ota();
+      }
+      last_ui_state = -1;
+    }
     last_is_connected = is_connected;
   }
 
@@ -845,6 +1151,15 @@ void update_ui() {
     else if (ui_state == 6) draw_header("UPLOAD BARCODE");
     else if (ui_state == 7) draw_header("SPEAKER VOLUME");
     else if (ui_state == 8) draw_header("DEVICE STATUS");
+    else if (ui_state == 9 && !is_ota_updating()) draw_header("UPDATE FIRMWARE");
+  }
+
+  // Animasi mode tunggu paket OTA
+  if (ui_state == 9 && is_connected && !is_ota_updating() && !force_redraw) {
+    if ((long)(millis() - ota_auth_warn_until) >= 0 && millis() - ota_wait_last_ms >= 400) {
+      ota_wait_last_ms = millis();
+      draw_ota_waiting_anim();
+    }
   }
 
   if (ui_state == 2 && is_scanning) {
@@ -903,7 +1218,7 @@ void update_ui() {
       }
       if (btn_down_pressed) {
         menu_index++;
-        if (menu_index > 5) {
+        if (menu_index > 6) {
           menu_index = 0;
           menu_scroll = 0;
         } else if (menu_index >= menu_scroll + 5) {
@@ -914,8 +1229,8 @@ void update_ui() {
       if (btn_up_pressed) {
         menu_index--;
         if (menu_index < 0) {
-          menu_index = 5;
-          menu_scroll = 1;
+          menu_index = 6;
+          menu_scroll = 2;
         } else if (menu_index < menu_scroll) {
           menu_scroll--;
         }
@@ -950,6 +1265,10 @@ void update_ui() {
           ui_state = 8;
           force_redraw = true;
         } else if (menu_index == 5) {
+          ui_state = 9;
+          start_ota();
+          force_redraw = true;
+        } else if (menu_index == 6) {
           ui_state = 5;
           force_redraw = true;
         }
@@ -1002,30 +1321,30 @@ void update_ui() {
             force_redraw = true;
           } else {
             input_password = "";
-            char_idx = 0;
+            kb_page = 0;
+            kb_idx = 0;
             ui_state = 3;
             force_redraw = true;
           }
         }
       }
     }
-    // --- STATE 3: KEYBOARD ---
+    // --- STATE 3: KEYBOARD (GRID VISUAL) ---
     else if (ui_state == 3) {
       if (btn_up_pressed || btn_down_pressed || btn_ok_pressed || btn_ok_long_pressed || btn_back_pressed || btn_back_long_pressed) {
         valid_action = true;
       }
-      int max_char = strlen(charset) - 1;
-      if (btn_up_pressed) {
-        char_idx++;
-        if (char_idx > max_char) char_idx = 0;
-        force_redraw = true;
-      }
       if (btn_down_pressed) {
-        char_idx--;
-        if (char_idx < 0) char_idx = max_char;
+        kb_idx++;
+        if (kb_idx >= 32) kb_idx = 0;
         force_redraw = true;
       }
-      if (btn_ok_long_pressed) {
+      if (btn_up_pressed) {
+        kb_idx--;
+        if (kb_idx < 0) kb_idx = 31;
+        force_redraw = true;
+      }
+      if (btn_ok_long_pressed || (btn_ok_pressed && kb_idx == 31)) {
         prefs.putString("wifi_ssid", selected_ssid);
         prefs.putString("wifi_pass", input_password);
         WiFi.disconnect();
@@ -1033,7 +1352,21 @@ void update_ui() {
         ui_state = 1;
         force_redraw = true;
       } else if (btn_ok_pressed) {
-        if (input_password.length() < 30) input_password += charset[char_idx];
+        if (kb_idx < 28) {
+          if (input_password.length() < 63) {
+            input_password += kb_pages[kb_page][kb_idx];
+          }
+        } else if (kb_idx == 28) {
+          kb_page = (kb_page + 1) % 3;
+        } else if (kb_idx == 29) {
+          if (input_password.length() < 63) {
+            input_password += ' ';
+          }
+        } else if (kb_idx == 30) {
+          if (input_password.length() > 0) {
+            input_password.remove(input_password.length() - 1);
+          }
+        }
         force_redraw = true;
       }
       if (btn_back_long_pressed) {
@@ -1132,6 +1465,15 @@ void update_ui() {
         force_redraw = true;
       }
     }
+    // --- STATE 9: UPDATE FIRMWARE (OTA) ---
+    else if (ui_state == 9) {
+      if (!is_ota_updating() && btn_back_pressed) {
+        valid_action = true;
+        ota_auth_warn_until = 0;
+        ui_state = 1;
+        force_redraw = true;
+      }
+    }
   }
 
   if (valid_action) {
@@ -1148,6 +1490,7 @@ void update_ui() {
     else if (ui_state == 6) draw_upload_guide();
     else if (ui_state == 7) draw_volume();
     else if (ui_state == 8) draw_device_status();
+    else if (ui_state == 9) draw_update_firmware();
 
     if (is_disconnect_popup) draw_disconnect_popup();
     else if (is_popup) draw_popup();

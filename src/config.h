@@ -5,7 +5,7 @@
 #include <freertos/semphr.h>
 extern SemaphoreHandle_t spi_mutex;
 
-#define FW_VERSION "V1.5.0"
+#define FW_VERSION "V1.0.0"
 
 // --- KONFIGURASI BROKER QRISPAY ---
 // Untuk menjaga privasi, simpan kredensial asli di file "secrets.h" (lihat secrets.example.h)
@@ -21,6 +21,13 @@ static const char* MQTT_CLIENT = "your_client_id";
 static const char* MQTT_TOPIC_QR = "qrispay/devices/esp1/qr";
 static const char* MQTT_TOPIC_PAID = "qrispay/devices/esp1/paid";
 static const char* MQTT_TOPIC_EXPIRED = "qrispay/devices/esp1/expired";
+
+// --- KONFIGURASI OTA (Arduino IDE Network Upload) ---
+#ifndef OTA_HOSTNAME
+#define OTA_HOSTNAME "qris-soundbox"
+#endif
+#define OTA_PIN_LENGTH 6
+#define OTA_PORT 3232
 
 #define BUZ_PIN 2
 #define LED_RUN_PIN 40  //sbelumnya led loop, fungsi menyala untuk tau stak

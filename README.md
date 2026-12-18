@@ -1,6 +1,6 @@
 <div align="center">
 
-# QRIS Sound Box (`FW V1.5.0`)
+# QRIS Sound Box (`FW V1.0.0`)
 
 Perangkat **QRIS Dinamis & Notifikasi Suara Pembayaran** berbasis **ESP32**, layar **TFT 240×320 (ILI9341)**, speaker **I2S (`MAX98357A`)**, dan **MQTT over TLS** ke server **QrisPay**.
 
@@ -24,8 +24,9 @@ Perangkat **QRIS Dinamis & Notifikasi Suara Pembayaran** berbasis **ESP32**, lay
 - **QRIS Dinamis On-Device:** Mengubah `qr_string` dari MQTT langsung menjadi QR Code tajam di ESP32 (`qrcode_gen`, Versi `1..20`, hingga `858` byte) lengkap dengan nominal `Rp` dan hitung mundur `expires_at`.
 - **Auto-Idle & Fallback Statis:** Saat transaksi selesai (`paid`) atau kedaluwarsa (`expired` / melewati `expires_at`), layar otomatis kembali menampilkan `/qris.jpg` (logo toko atau QR statis).
 - **Text-to-Speech Nominal:** Memutar suara konfirmasi pembayaran berbahasa Indonesia hingga skala **triliunan** dari file `.mp3` di LittleFS.
-- **Multi-Task FreeRTOS Anti-Blocking:** Audio I2S, polling tombol/LED/buzzer, render LCD + Web Server, dan TLS MQTT berjalan di task terpisah sehingga layar & tombol tidak macet saat proses handshake/reconnect.
+- **Multi-Task FreeRTOS Anti-Blocking:** Audio I2S, polling tombol/LED/buzzer, render LCD + Web Server + OTA, dan TLS MQTT berjalan di task terpisah sehingga layar & tombol tidak macet saat proses handshake/reconnect.
 - **Web Portal Lokal On-Demand:** Unggah gambar idle `/qris.jpg` (auto-crop & resize presisi `240×320`) serta kelola file audio `.mp3` langsung lewat browser.
+- **Update Firmware OTA (Arduino IDE):** Mode tunggu `ArduinoOTA` on-demand lewat menu **Update Firmware** dengan **OTA Password** acak 6 digit per sesi, animasi loading transfer `0%–100%`, reset otomatis setelah selesai, serta pelacakan kenaikan versi firmware di NVS.
 
 ---
 
@@ -39,6 +40,7 @@ Perangkat **QRIS Dinamis & Notifikasi Suara Pembayaran** berbasis **ESP32**, lay
 - [Antarmuka Pengguna (LCD State Machine)](#antarmuka-pengguna-lcd-state-machine)
 - [Sistem Audio TTS (LittleFS MP3)](#sistem-audio-tts-littlefs-mp3)
 - [Web Portal Upload Lokal (On-Demand)](#web-portal-upload-lokal-on-demand)
+- [Update Firmware OTA (Arduino IDE)](#update-firmware-ota-arduino-ide)
 - [Panduan Setup, Build & Upload](#panduan-setup-build--upload)
 - [Troubleshooting & Catatan Developer](#troubleshooting--catatan-developer)
 
@@ -103,6 +105,7 @@ Qris Soundbox/
     ├── lcd_control.h / lcd_control.cpp
     ├── led_control.h / led_control.cpp
     ├── mqtt_client.h / mqtt_client.cpp
+    ├── ota_control.h / ota_control.cpp
     ├── qrcode_gen.h / qrcode_gen.cpp
     └── web_server.h / web_server.cpp
 ```
@@ -115,11 +118,12 @@ Qris Soundbox/
 | Folder / File | Tanggung Jawab Utama |
 |---|---|
 | [`hardware/`](hardware/) | Skematik, layout PCB, dan proyek KiCad perangkat keras QRIS Sound Box |
-| [`src/src.ino`](src/src.ino) | Entry point `setup()`, inisialisasi LittleFS/LCD/Audio/WiFi/MQTT, auto-reconnect WiFi non-blocking, serta pembuatan 4 task FreeRTOS |
-| [`src/config.h`](src/config.h) | Versi firmware (`V1.5.0`), definisi topik MQTT, seluruh mapping pin GPIO, dan referensi daftar file audio |
+| [`src/src.ino`](src/src.ino) | Entry point `setup()`, mount & auto-format LittleFS saat gagal, inisialisasi LCD/Audio/WiFi/MQTT, auto-reconnect WiFi non-blocking, serta pembuatan 4 task FreeRTOS |
+| [`src/config.h`](src/config.h) | Base versi firmware (`V1.0.0`), definisi topik MQTT, konfigurasi `ArduinoOTA` (`OTA_HOSTNAME`, `OTA_PIN_LENGTH`, `OTA_PORT`), mapping pin GPIO, dan referensi audio |
 | [`src/secrets.example.h`](src/secrets.example.h) | Template kredensial broker MQTT (`MQTT_SERVER`, `MQTT_PORT`, `MQTT_USER`, `MQTT_PASS`, `MQTT_CLIENT`); salin ke `src/secrets.h` |
-| [`src/mqtt_client.h`](src/mqtt_client.h) / [`src/mqtt_client.cpp`](src/mqtt_client.cpp) | Manajemen TLS `WiFiClientSecure` (CA ISRG Root X1 + X2), sinkronisasi NTP, parser ISO-8601 UTC, subscribe QoS 1, dan callback JSON |
-| [`src/lcd_control.h`](src/lcd_control.h) / [`src/lcd_control.cpp`](src/lcd_control.cpp) | State machine UI (`ui_state` `0..8`), rendering QR dinamis on-device, dekode `/qris.jpg` via `TJpg_Decoder`, kontrol backlight PWM |
+| [`src/mqtt_client.h`](src/mqtt_client.h) / [`src/mqtt_client.cpp`](src/mqtt_client.cpp) | Manajemen TLS `WiFiClientSecure` (CA ISRG Root X1 + X2), sinkronisasi NTP, parser ISO-8601 UTC, subscribe QoS 1, dan jeda otomatis saat mode OTA aktif |
+| [`src/ota_control.h`](src/ota_control.h) / [`src/ota_control.cpp`](src/ota_control.cpp) | Layanan `ArduinoOTA` on-demand (`port 3232`), generator PIN acak 6 digit per sesi, animasi progress/notice error non-blocking, dan auto-increment versi OTA di NVS (`fw_meta`) |
+| [`src/lcd_control.h`](src/lcd_control.h) / [`src/lcd_control.cpp`](src/lcd_control.cpp) | State machine UI (`ui_state` `0..9`), keyboard grid visual `7×4`, layar OTA tunggu/transfer, rendering QR dinamis on-device, dekode `/qris.jpg`, kontrol backlight PWM |
 | [`src/qrcode_gen.h`](src/qrcode_gen.h) / [`src/qrcode_gen.cpp`](src/qrcode_gen.cpp) | Encoder QR Code ISO/IEC 18004 mandiri (Byte mode, ECC Level L, Versi `1..20` hingga `858` byte) tanpa dependensi eksternal |
 | [`src/audio_control.h`](src/audio_control.h) / [`src/audio_control.cpp`](src/audio_control.cpp) | Driver I2S `MAX98357A`, antrean playlist thread-safe (`audioMutex`), kontrol gain/volume, dan konversi nominal ke antrean MP3 |
 | [`src/button_control.h`](src/button_control.h) / [`src/button_control.cpp`](src/button_control.cpp) | Pembacaan tombol fisik (`INPUT_PULLUP`) atau zona sentuh virtual `tft.getTouch()`, mendukung fast-scroll (`>= 500 ms`) & long-press (`>= 2000 ms`) |
@@ -162,7 +166,7 @@ Firmware dirancang **non-blocking** dengan memisahkan beban real-time (audio I2S
 |---|---|---|---|---|---|
 | `TaskAudioCode` | Core 0 | `3` (Tertinggi) | `8192` | `2 ms` | Menguras buffer dekoder MP3 (`audio_loop()`) agar audio tidak putus |
 | `TaskHardwareCode` | Core 0 | `2` | `2048` | `15 ms` | Update LED (`500 ms` blink), state machine buzzer, dan polling tombol fisik |
-| `TaskNetworkCode` | Core 1 | `2` | `8192` | `20 ms` | Menangani `web_server_loop()`, `check_wifi_reconnect()` (tiap `25 dtk`), dan `update_ui()` |
+| `TaskNetworkCode` | Core 1 | `2` | `8192` | `20 ms` | Menangani `web_server_loop()`, `ota_loop()`, `check_wifi_reconnect()` (tiap `25 dtk`), dan `update_ui()` |
 | `TaskMqttCode` | Core 1 | `1` (Terendah) | `12288` | `20 ms` | Menjalankan `mqtt_loop()` dan handshake TLS secara terisolasi agar UI tidak freeze |
 
 ### Mekanisme Thread-Safety
@@ -227,14 +231,15 @@ Navigasi menu dikelola pada [`src/lcd_control.cpp`](src/lcd_control.cpp) dan dis
 | `ui_state` | Halaman | Kontrol & Fungsi |
 |---|---|---|
 | `0` | **Idle / QRIS** | Menampilkan QR dinamis (jika aktif), atau `/qris.jpg` (logo/QR statis), atau pesan `"No QRIS Barcode"`. Tekan `BACK` untuk masuk ke Main Menu |
-| `1` | **Main Menu** | `UP`/`DOWN` memilih 6 menu, `OK` membuka menu, `BACK` kembali ke layar QRIS |
+| `1` | **Main Menu** | `UP`/`DOWN` memilih 7 menu (`WiFi Settings`, `Speaker Volume`, `Display Brightness`, `Upload Barcode`, `Device Status`, `Update Firmware`, `System Reset`), `OK` membuka menu, `BACK` kembali ke layar QRIS |
 | `2` | **WiFi Networks** | Scan WiFi asinkron (`WiFi.scanNetworks(true)`). `OK` menghubungkan SSID tersimpan / membuka keyboard / popup disconnect |
-| `3` | **Password Keyboard** | `UP`/`DOWN` pilih karakter (tahan ≥ 500 ms untuk fast scroll `80 ms`), `OK` tambah karakter, **tahan `OK` 2 dtk** untuk simpan & konek, `BACK` hapus / **tahan `BACK` 2 dtk** batal |
+| `3` | **Password Keyboard** | Keyboard grid visual `7×4` dengan 3 tab (`abc`, `ABC`, `123/#`) & 4 tombol aksi (`Mode`, `SPC`, `DEL`, `JOIN`). `UP`/`DOWN` pindah tombol (tahan ≥ 500 ms untuk fast scroll `110 ms`), `OK` ketik/pilih aksi, `BACK` hapus karakter, **tahan `OK` 2 dtk** untuk `JOIN` langsung |
 | `4` | **Display Brightness** | `UP`/`DOWN` ubah kecerahan PWM (`5..255`, step `25`), `BACK` simpan ke NVS & keluar |
-| `5` | **System Reset** | `OK` memutar nada reset, menghapus NVS (`prefs.clear()`) serta `/qris.jpg`, lalu `ESP.restart()` |
+| `5` | **System Reset** | `OK` memutar nada reset, menghapus NVS namespace `"settings"` (`prefs.clear()`) serta `/qris.jpg`, lalu `ESP.restart()` |
 | `6` | **Upload Barcode** | Mengaktifkan web server HTTP (`start_web_server()`) dan menampilkan IP ESP32. Keluar (`BACK`) otomatis mematikan server |
 | `7` | **Speaker Volume** | `UP`/`DOWN` ubah volume (`0..100%`, step `10%`), `BACK` simpan ke NVS & keluar |
-| `8` | **Device Status** | Menampilkan Device ID, FW Version, status koneksi MQTT Broker (live), QRIS Type, Merchant, dan Provider |
+| `8` | **Device Status** | Menampilkan Device ID, FW Version (otomatis bertambah per OTA sukses dari NVS `"fw_meta"`), status koneksi MQTT Broker (live), QRIS Type, Merchant, dan Provider |
+| `9` | **Update Firmware** | Mengaktifkan `ArduinoOTA` on-demand (`qris-soundbox.local:3232`) dengan animasi `Waiting Packet...` & **OTA Password** acak 6 digit; saat paket masuk menampilkan loading transfer `0%–100%` lalu restart otomatis |
 
 ---
 
@@ -270,6 +275,17 @@ Web server berjalan di port `80` **hanya saat pengguna berada di menu Upload Bar
 | `POST /upload_jpg` | Menyimpan file gambar yang diunggah ke LittleFS dan memicu redraw ke state `0` |
 | `POST /upload_mp3` | Menyimpan file `.mp3` ke LittleFS dan membunyikan `play_upload_sound()` |
 | `DELETE /delete?file=<nama>` | Menghapus file tertentu dari LittleFS |
+
+---
+
+## Update Firmware OTA (Arduino IDE)
+
+Perangkat mendukung pembaruan firmware nirkabel via **ArduinoOTA** pada jaringan Wi-Fi lokal yang sama (`port 3232`):
+
+1. **Masuk Mode Tunggu OTA:** Pada perangkat, tekan `BACK` → buka menu **Update Firmware** (di bawah `Device Status` dan di atas `System Reset`). Layar akan menampilkan animasi `Waiting Packet...`, `Host` (`qris-soundbox.local`), `IP:3232`, serta **OTA Password** acak 6 digit (berubah setiap kali masuk menu).
+2. **Upload dari Arduino IDE:** Pastikan PC dan Sound Box terhubung ke Wi-Fi yang sama, lalu pilih **Tools → Port → Network ports (`qris-soundbox` / IP perangkat)** dan klik **Upload**.
+3. **Transfer & Auto-Reset:** Saat paket masuk, layar menampilkan animasi loading & progress bar `0%–100%`, menaikkan patch versi firmware di NVS (`V1.0.0 → V1.0.1 → V1.0.2`), lalu mereset perangkat otomatis setelah `100%`.
+4. **Jika Gagal / Salah Password:** Arduino IDE menyimpan *cache* password dari upload sebelumnya, sehingga pada sesi baru klik Upload ke-1 bisa memicu `Wrong Password!`. Perangkat otomatis tetap siaga di mode tunggu OTA tanpa perlu menekan tombol Retry di alat — cukup klik **Upload** ulang di Arduino IDE lalu masukkan **OTA Password** yang tampil di layar.
 
 ---
 
@@ -316,9 +332,9 @@ Copy-Item src\secrets.example.h src\secrets.h
 Lalu isi `MQTT_SERVER`, `MQTT_PORT`, `MQTT_USER`, `MQTT_PASS`, dan `MQTT_CLIENT` pada `src/secrets.h`.
 
 ### 4. Partisi Flash & Compile
-1. Buka [`src/src.ino`](src/src.ino) di Arduino IDE.
-2. Pastikan skema partisi flash menyediakan ruang LittleFS yang cukup (pada unit pengembangan digunakan custom `partitions.csv` dengan `app = 0x300000` / 3 MB dan `littlefs = 0xCEB000` / ~12.9 MB).
-3. Compile & upload firmware ke board ESP32, lalu hubungkan WiFi melalui menu LCD dan unggah file audio `.mp3` melalui `http://<IP_ESP32>/audio`.
+1. Buka [`src/src.ino`](src/src.ino) di Arduino IDE dan pilih **Tools → Partition Scheme → Custom**.
+2. Pastikan skema partisi `src/partitions.csv` memiliki slot dual-OTA agar mendukung ArduinoOTA (pada unit pengembangan digunakan 16 MB flash dengan `app0 (ota_0) = 0x300000` / 3 MB, `app1 (ota_1) = 0x300000` / 3 MB, dan `spiffs (littlefs) = 0x9EB000` / ~9.9 MB).
+3. Untuk flash pertama kali (atau setiap mengubah `partitions.csv`), compile & upload via kabel USB; saat boot pertama `src/src.ino` otomatis memformat partisi LittleFS jika belum terformat. Setelah itu hubungkan WiFi melalui menu LCD dan unggah file audio `.mp3` melalui `http://<IP_ESP32>/audio`. Upload firmware berikutnya cukup lewat **Update Firmware (OTA)**.
 
 ---
 
@@ -333,3 +349,6 @@ Lalu isi `MQTT_SERVER`, `MQTT_PORT`, `MQTT_USER`, `MQTT_PASS`, dan `MQTT_CLIENT`
 | Konek MQTT tapi pesan tidak masuk | ACL subscribe topik `/qr`, `/paid`, `/expired` belum diizinkan, atau Client ID bentrok | Pastikan user `esp1` punya izin **read/subscribe** ketiga topik dan tidak ada perangkat lain memakai `Client ID` sama |
 | WiFi gagal tersambung terus-menerus | Router menggunakan band `5 GHz` atau SSID/password salah | ESP32 hanya mendukung WiFi **2.4 GHz**; cek kode status pada log `[WIFI] Belum terhubung (status=...)` |
 | Audio tidak bersuara | File `.mp3` belum diunggah ke LittleFS atau format bukan CBR/Mono | Buka menu **Upload Barcode** lalu unggah seluruh file MP3 wajib lewat `/audio` |
+| `LittleFS Mount Failed` / `Corrupted dir pair` | Partisi LittleFS baru/bergeser offset setelah ganti `partitions.csv` | Firmware sekarang otomatis memformat LittleFS saat gagal mount; unggah ulang file `.mp3` dan `/qris.jpg` sekali setelah ganti tabel partisi |
+| `Unexpected response from device: '448'` saat OTA | Balasan ukuran chunk terakhir (`448` byte) terbaca sebelum `"OK"` selesai verifikasi MD5 | Normal selama baris berikutnya di IDE menjadi `'OK'` / `Success` dan perangkat restart |
+| `No OTA Partition` saat upload OTA | Board masih memakai tabel partisi single-`factory` | Flash 1× lewat kabel USB dengan `Partition Scheme: Custom` berisi `ota_0` dan `ota_1` |

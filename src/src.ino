@@ -11,6 +11,7 @@
 #include "web_server.h"
 #include "mqtt_client.h"
 #include "audio_control.h"
+#include "ota_control.h"
 
 // Handle Task
 TaskHandle_t TaskAudio;
@@ -86,9 +87,10 @@ void check_wifi_reconnect() {
 
 void TaskNetworkCode(void* pvParameters) {
   for (;;) {
-    web_server_loop();     // Handle upload dashboard
+    web_server_loop();      // Handle upload dashboard
+    ota_loop();             // Handle ArduinoOTA saat mode Update Firmware aktif
     check_wifi_reconnect(); // Auto-reconnect WiFi non-blocking
-    update_ui();           // Render layar LCD
+    update_ui();            // Render layar LCD
 
     vTaskDelay(20 / portTICK_PERIOD_MS);
   }
@@ -108,6 +110,8 @@ void setup() {
   Serial.begin(115200);
   delay(1000);
   Serial.println("\n--- Memulai QRIS Sound Box ---");
+  Serial.print("[FW] Version: ");
+  Serial.println(get_fw_version());
 
   spi_mutex = xSemaphoreCreateMutex();
 
@@ -120,8 +124,12 @@ void setup() {
   Serial.println(is_touchscreen ? "Touchscreen (Tombol Fisik Dimatikan)" : "Non-Touchscreen (Tombol Fisik Aktif)");
 
   if (!LittleFS.begin(false)) {
-    Serial.println("LittleFS Mount Failed");
-    return;
+    Serial.println("[FS] LittleFS mount failed, memformat partisi LittleFS...");
+    if (!LittleFS.begin(true)) {
+      Serial.println("[FS] LittleFS Mount & Format Failed");
+      return;
+    }
+    Serial.println("[FS] Format LittleFS selesai.");
   }
 
   init_leds();

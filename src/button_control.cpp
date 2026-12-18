@@ -100,7 +100,7 @@ void update_buttons() {
       }
       
       if (is_holding) {
-        unsigned long repeat_interval = (ui_state == 3) ? 80 : 300;
+        unsigned long repeat_interval = (ui_state == 3) ? 110 : 300;
         if (millis() - last_button_press >= repeat_interval) {
           last_button_press = millis();
           if (which == 2) btn_down_pressed = true;
