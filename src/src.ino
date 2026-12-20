@@ -12,6 +12,7 @@
 #include "mqtt_client.h"
 #include "audio_control.h"
 #include "ota_control.h"
+#include "env_info.h"
 
 // Handle Task
 TaskHandle_t TaskAudio;
@@ -24,6 +25,8 @@ SemaphoreHandle_t spi_mutex = NULL;
 
 // Variabel Global Deteksi Hardware (Bisa dipanggil oleh file lain dengan 'extern')
 bool is_touchscreen = false;
+volatile bool wifi_manual_disconnect = false;
+extern int ui_state;
 
 // ========================================================
 // TASK 0: AUDIO DECODER (Prioritas Tertinggi) - Core 0
@@ -62,6 +65,11 @@ void TaskHardwareCode(void* pvParameters) {
 static unsigned long lastWifiReconnectAttempt = 0;
 
 void check_wifi_reconnect() {
+  if (wifi_manual_disconnect || ui_state == 2 || ui_state == 3) {
+    lastWifiReconnectAttempt = millis();
+    return;
+  }
+
   wl_status_t st = WiFi.status();
   if (st != WL_CONNECTED) {
     if (WiFi.scanComplete() == WIFI_SCAN_RUNNING) return;
@@ -102,6 +110,7 @@ void TaskNetworkCode(void* pvParameters) {
 void TaskMqttCode(void* pvParameters) {
   for (;;) {
     mqtt_loop();
+    env_info_loop();
     vTaskDelay(20 / portTICK_PERIOD_MS);
   }
 }
@@ -156,9 +165,11 @@ void setup() {
     Serial.print(sizeInMB, 3);  // Angka 3 untuk menampilkan 3 digit di belakang koma
     Serial.println(" MB)");
 
+    file.close();
     file = root.openNextFile();
     fileCount++;
   }
+  root.close();
 
   if (fileCount == 0) {
     Serial.println(" - (Memori Kosong / Belum ada file)");
@@ -198,7 +209,7 @@ void setup() {
   xTaskCreatePinnedToCore(TaskAudioCode, "TaskAudio", 8192, NULL, 3, &TaskAudio, 0);
 
   // Core 0: Task Hardware (Prioritas 2)
-  xTaskCreatePinnedToCore(TaskHardwareCode, "TaskHardware", 2048, NULL, 2, &TaskHardware, 0);
+  xTaskCreatePinnedToCore(TaskHardwareCode, "TaskHardware", 4096, NULL, 2, &TaskHardware, 0);
 
   // Core 1: Task Network & LCD UI (Prioritas 2 - Lebih tinggi dari MQTT agar UI tidak freeze)
   xTaskCreatePinnedToCore(TaskNetworkCode, "TaskNetwork", 8192, NULL, 2, &TaskNetwork, 1);

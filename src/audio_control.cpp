@@ -1,6 +1,7 @@
 #include "audio_control.h"
 #include "config.h"
 #include "led_control.h"  // Memasukkan kontrol LED RUN
+#include "buzzer_control.h"
 #include <LittleFS.h>
 #include <vector>
 #include <Preferences.h>  // Tambahan untuk membaca memori volume
@@ -18,10 +19,7 @@ std::vector<String> playlist;
 SemaphoreHandle_t audioMutex;
 
 // Penanda status audio (agar tidak spam digitalWrite)
-bool is_audio_playing = false;
-
-extern int ui_state;
-extern bool force_redraw;
+volatile bool is_audio_playing = false;
 
 void init_audio() {
   audioMutex = xSemaphoreCreateMutex();
@@ -111,21 +109,36 @@ void generate_terbilang(uint64_t angka) {
 
 // Fungsi utama (Parameter diubah ke uint64_t)
 void play_payment_success(uint64_t nominal) {
-  xSemaphoreTake(audioMutex, portMAX_DELAY);
-
-  // (Opsional) Jika antrean tidak kosong, beri nada jeda agar antar-pembayaran tidak menabrak
-  if (!playlist.empty()) {
-    // playlist.push_back("/notif_jeda.mp3");
+  // Putar suara notif chime terlebih dahulu sebelum suara manusia
+  if (LittleFS.exists("/notif.mp3")) {
+    enqueue_audio("notif.mp3");
+  } else {
+    play_upload_sound();
   }
-  xSemaphoreGive(audioMutex);
 
-  // Masukkan kata-kata baru (Otomatis antre di belakang!)
   enqueue_audio("sukses.mp3");
   generate_terbilang(nominal);
   enqueue_audio("rupiah.mp3");
 
   Serial.print("[AUDIO] Menambahkan antrean suara untuk nominal: ");
   Serial.println((unsigned long long)nominal);
+}
+
+void play_payment_failed() {
+  if (LittleFS.exists("/expired.mp3")) {
+    enqueue_audio("expired.mp3");
+  } else {
+    play_keybeep_sound();
+  }
+  Serial.println("[AUDIO] Notifikasi pembayaran gagal/kedaluwarsa dipicu.");
+}
+
+bool is_audio_active() {
+  if (audioMutex == NULL) return false;
+  xSemaphoreTake(audioMutex, portMAX_DELAY);
+  bool active = is_audio_playing || !playlist.empty();
+  xSemaphoreGive(audioMutex);
+  return active;
 }
 
 // Engine Audio (Harus berjalan tanpa henti di Task khusus)
@@ -174,13 +187,6 @@ void audio_loop() {
     if (is_audio_playing) {
       is_audio_playing = false;
       set_audio_playing_led(false);
-
-      if (LittleFS.exists("/dynamic_qris.jpg")) {
-        LittleFS.remove("/dynamic_qris.jpg");
-        Serial.println("[AUDIO] Pemutaran nominal selesai, QR dinamis dihapus, kembali ke tampilan idle.");
-        ui_state = 0;
-        force_redraw = true;
-      }
     }
   }
 }

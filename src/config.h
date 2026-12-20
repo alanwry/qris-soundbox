@@ -79,8 +79,10 @@ Anda WAJIB mengunggah file-file .mp3 berikut ke memori:
 10. Jutaan: "juta.mp3" (Suara: "Juta")
 11  Miliaran: "miliar.mp3" (Suara: "miliar")
 12  Triliunan: "triliun.mp3" (Suara: "triliun")
-13. Kata Pembuka: "sukses.mp3" (Suara: "Pembayaran berhasil")
-14. Kata Penutup: "rupiah.mp3" (Suara: "Rupiah")
+13. Nada Notif Awal (Opsional): "notif.mp3" (Chime sebelum suara manusia)
+14. Kata Pembuka: "sukses.mp3" (Suara: "Pembayaran berhasil")
+15. Kata Penutup: "rupiah.mp3" (Suara: "Rupiah")
+16. Notif Gagal (Opsional): "expired.mp3" (Suara: "Pembayaran gagal, waktu telah habis")
 
 {"status": "berhasil", "nominal": 150000}
 

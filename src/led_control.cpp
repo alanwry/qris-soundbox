@@ -4,7 +4,7 @@
 #include <WiFi.h>
 
 unsigned long prevMillisRunLed = 0;
-const long intervalRunLed = 500;
+const long intervalRunLed = 100;
 bool runLedState = false;
 bool lastWifiState = false;
 
@@ -45,8 +45,4 @@ void update_leds() {
 void set_audio_playing_led(bool isPlaying) {
   // Menggunakan LED DAT sebagai indikator audio sedang diproses/diputar
   digitalWrite(LED_DAT_PIN, isPlaying ? HIGH : LOW);
-}
-
-void set_wifi_led(bool connected) {
-  digitalWrite(LED_NET_PIN, connected);
 }

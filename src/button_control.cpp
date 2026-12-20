@@ -10,12 +10,12 @@ extern TFT_eSPI tft;         // Dari lcd_control.cpp
 extern int ui_state;         // Dari lcd_control.cpp
 
 // Deklarasi memori status tombol
-bool btn_back_pressed = false;
-bool btn_back_long_pressed = false;
-bool btn_down_pressed = false;
-bool btn_up_pressed = false;
-bool btn_ok_pressed = false;
-bool btn_ok_long_pressed = false;
+volatile bool btn_back_pressed = false;
+volatile bool btn_back_long_pressed = false;
+volatile bool btn_down_pressed = false;
+volatile bool btn_up_pressed = false;
+volatile bool btn_ok_pressed = false;
+volatile bool btn_ok_long_pressed = false;
 
 // --- SISTEM PENGUNCI DEBOUNCE (Untuk UP & DOWN) ---
 unsigned long last_button_press = 0;

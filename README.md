@@ -75,11 +75,14 @@ sequenceDiagram
     ESP->>LCD: Generate QR lokal + tampilkan nominal & countdown mm:ss
     alt Pembayaran Berhasil
         Server-->>ESP: qrispay/devices/esp1/paid (amount / total_pay)
-        ESP->>LCD: Hapus QR dinamis -> kembali ke /qris.jpg (idle)
-        ESP->>Audio: Putar sukses.mp3 + terbilang nominal + rupiah.mp3
-    else Kedaluwarsa (Server / Timer Lokal)
+        ESP->>LCD: Tampilkan popup PEMBAYARAN BERHASIL + alasan selama audio aktif
+        ESP->>Audio: Putar notif.mp3 -> sukses.mp3 + terbilang nominal + rupiah.mp3
+        ESP->>LCD: Audio selesai -> kembali ke /qris.jpg (idle)
+    else Kedaluwarsa / Gagal (Server / Timer Lokal)
         Server-->>ESP: qrispay/devices/esp1/expired (atau waktu >= expires_at)
-        ESP->>LCD: Hapus QR dinamis -> kembali ke /qris.jpg (idle)
+        ESP->>LCD: Tampilkan popup PEMBAYARAN GAGAL + alasan (Waktu QR Habis / alasan server)
+        ESP->>Audio: Putar expired.mp3 (atau nada buzzer)
+        ESP->>LCD: Selesai -> kembali ke /qris.jpg (idle)
     end
 ```
 
@@ -91,6 +94,8 @@ sequenceDiagram
 Qris Soundbox/
 ├── .gitignore
 ├── README.md
+├── audio/
+│   └── (*.mp3 paket audio TTS & chime siap upload ke LittleFS)
 ├── hardware/
 │   ├── Qris soundbox.kicad_pcb
 │   ├── Qris soundbox.kicad_pro
@@ -102,6 +107,7 @@ Qris Soundbox/
     ├── audio_control.h / audio_control.cpp
     ├── button_control.h / button_control.cpp
     ├── buzzer_control.h / buzzer_control.cpp
+    ├── env_info.h / env_info.cpp
     ├── lcd_control.h / lcd_control.cpp
     ├── led_control.h / led_control.cpp
     ├── mqtt_client.h / mqtt_client.cpp
@@ -123,12 +129,13 @@ Qris Soundbox/
 | [`src/secrets.example.h`](src/secrets.example.h) | Template kredensial broker MQTT (`MQTT_SERVER`, `MQTT_PORT`, `MQTT_USER`, `MQTT_PASS`, `MQTT_CLIENT`); salin ke `src/secrets.h` |
 | [`src/mqtt_client.h`](src/mqtt_client.h) / [`src/mqtt_client.cpp`](src/mqtt_client.cpp) | Manajemen TLS `WiFiClientSecure` (CA ISRG Root X1 + X2), sinkronisasi NTP, parser ISO-8601 UTC, subscribe QoS 1, dan jeda otomatis saat mode OTA aktif |
 | [`src/ota_control.h`](src/ota_control.h) / [`src/ota_control.cpp`](src/ota_control.cpp) | Layanan `ArduinoOTA` on-demand (`port 3232`), generator PIN acak 6 digit per sesi, animasi progress/notice error non-blocking, dan auto-increment versi OTA di NVS (`fw_meta`) |
+| [`src/env_info.h`](src/env_info.h) / [`src/env_info.cpp`](src/env_info.cpp) | Pengambil lokasi perkiraan (kecamatan via `ip-api.com` + `BigDataCloud`) dan suhu saat ini (`Open-Meteo`) secara background di `TaskMqttCode` |
 | [`src/lcd_control.h`](src/lcd_control.h) / [`src/lcd_control.cpp`](src/lcd_control.cpp) | State machine UI (`ui_state` `0..9`), keyboard grid visual `7×4`, layar OTA tunggu/transfer, rendering QR dinamis on-device, dekode `/qris.jpg`, kontrol backlight PWM |
 | [`src/qrcode_gen.h`](src/qrcode_gen.h) / [`src/qrcode_gen.cpp`](src/qrcode_gen.cpp) | Encoder QR Code ISO/IEC 18004 mandiri (Byte mode, ECC Level L, Versi `1..20` hingga `858` byte) tanpa dependensi eksternal |
 | [`src/audio_control.h`](src/audio_control.h) / [`src/audio_control.cpp`](src/audio_control.cpp) | Driver I2S `MAX98357A`, antrean playlist thread-safe (`audioMutex`), kontrol gain/volume, dan konversi nominal ke antrean MP3 |
 | [`src/button_control.h`](src/button_control.h) / [`src/button_control.cpp`](src/button_control.cpp) | Pembacaan tombol fisik (`INPUT_PULLUP`) atau zona sentuh virtual `tft.getTouch()`, mendukung fast-scroll (`>= 500 ms`) & long-press (`>= 2000 ms`) |
 | [`src/buzzer_control.h`](src/buzzer_control.h) / [`src/buzzer_control.cpp`](src/buzzer_control.cpp) | Nada buzzer non-blocking (`boot`, `upload`, `keybeep`) dan nada blocking saat factory reset |
-| [`src/led_control.h`](src/led_control.h) / [`src/led_control.cpp`](src/led_control.cpp) | Indikator status sistem: `LED_RUN` (heartbeat 500 ms), `LED_NET` (koneksi WiFi), dan `LED_DAT` (aktivitas pemutaran audio) |
+| [`src/led_control.h`](src/led_control.h) / [`src/led_control.cpp`](src/led_control.cpp) | Indikator status sistem: `LED_RUN` (heartbeat cepat 100 ms), `LED_NET` (koneksi WiFi), dan `LED_DAT` (aktivitas pemutaran audio) |
 | [`src/web_server.h`](src/web_server.h) / [`src/web_server.cpp`](src/web_server.cpp) | Web server HTTP on-demand (`port 80`) untuk upload gambar idle `/qris.jpg` (auto-crop & resize tajam) dan manajemen file `.mp3` |
 
 ---
@@ -165,7 +172,7 @@ Firmware dirancang **non-blocking** dengan memisahkan beban real-time (audio I2S
 | Task | Core | Prioritas | Stack | Periode Loop | Tanggung Jawab |
 |---|---|---|---|---|---|
 | `TaskAudioCode` | Core 0 | `3` (Tertinggi) | `8192` | `2 ms` | Menguras buffer dekoder MP3 (`audio_loop()`) agar audio tidak putus |
-| `TaskHardwareCode` | Core 0 | `2` | `2048` | `15 ms` | Update LED (`500 ms` blink), state machine buzzer, dan polling tombol fisik |
+| `TaskHardwareCode` | Core 0 | `2` | `4096` | `15 ms` | Update LED (`100 ms` blink), state machine buzzer, dan polling tombol fisik |
 | `TaskNetworkCode` | Core 1 | `2` | `8192` | `20 ms` | Menangani `web_server_loop()`, `ota_loop()`, `check_wifi_reconnect()` (tiap `25 dtk`), dan `update_ui()` |
 | `TaskMqttCode` | Core 1 | `1` (Terendah) | `12288` | `20 ms` | Menjalankan `mqtt_loop()` dan handshake TLS secara terisolasi agar UI tidak freeze |
 
@@ -230,15 +237,15 @@ Navigasi menu dikelola pada [`src/lcd_control.cpp`](src/lcd_control.cpp) dan dis
 
 | `ui_state` | Halaman | Kontrol & Fungsi |
 |---|---|---|
-| `0` | **Idle / QRIS** | Menampilkan QR dinamis (jika aktif), atau `/qris.jpg` (logo/QR statis), atau pesan `"No QRIS Barcode"`. Tekan `BACK` untuk masuk ke Main Menu |
+| `0` | **Idle / QRIS** | Menampilkan QR dinamis (jika aktif), atau `/qris.jpg` (logo/barcode idle), atau pesan `"No QRIS Barcode"`. Saat idle tekan `BACK` untuk masuk Main Menu; saat QR pembayaran aktif semua tombol dikunci hingga selesai / kedaluwarsa |
 | `1` | **Main Menu** | `UP`/`DOWN` memilih 7 menu (`WiFi Settings`, `Speaker Volume`, `Display Brightness`, `Upload Barcode`, `Device Status`, `Update Firmware`, `System Reset`), `OK` membuka menu, `BACK` kembali ke layar QRIS |
-| `2` | **WiFi Networks** | Scan WiFi asinkron (`WiFi.scanNetworks(true)`). `OK` menghubungkan SSID tersimpan / membuka keyboard / popup disconnect |
+| `2` | **WiFi Networks** | Scan WiFi asinkron (`WiFi.scanNetworks(true)`). `OK` menghubungkan SSID tersimpan / membuka keyboard / popup disconnect (tetap di daftar SSID saat connect maupun disconnect) |
 | `3` | **Password Keyboard** | Keyboard grid visual `7×4` dengan 3 tab (`abc`, `ABC`, `123/#`) & 4 tombol aksi (`Mode`, `SPC`, `DEL`, `JOIN`). `UP`/`DOWN` pindah tombol (tahan ≥ 500 ms untuk fast scroll `110 ms`), `OK` ketik/pilih aksi, `BACK` hapus karakter, **tahan `OK` 2 dtk** untuk `JOIN` langsung |
 | `4` | **Display Brightness** | `UP`/`DOWN` ubah kecerahan PWM (`5..255`, step `25`), `BACK` simpan ke NVS & keluar |
-| `5` | **System Reset** | `OK` memutar nada reset, menghapus NVS namespace `"settings"` (`prefs.clear()`) serta `/qris.jpg`, lalu `ESP.restart()` |
+| `5` | **System Reset** | `OK` memutar nada reset, menghapus NVS namespace `"settings"` (`prefs.clear()`), kredensial Wi-Fi driver (`WiFi.disconnect(true, true)`), serta `/qris.jpg`, lalu `ESP.restart()` |
 | `6` | **Upload Barcode** | Mengaktifkan web server HTTP (`start_web_server()`) dan menampilkan IP ESP32. Keluar (`BACK`) otomatis mematikan server |
 | `7` | **Speaker Volume** | `UP`/`DOWN` ubah volume (`0..100%`, step `10%`), `BACK` simpan ke NVS & keluar |
-| `8` | **Device Status** | Menampilkan Device ID, FW Version (otomatis bertambah per OTA sukses dari NVS `"fw_meta"`), status koneksi MQTT Broker (live), QRIS Type, Merchant, dan Provider |
+| `8` | **Device Status** | Menampilkan Device ID, FW Version (otomatis bertambah per OTA sukses dari NVS `"fw_meta"`), status MQTT Broker, QRIS Type (`Dynamic QRIS`), Date (`dd-mm-yyyy`), Location (kecamatan via IP geolocation), dan Temp (`°C` dari Open-Meteo), atau `"No Data"` saat offline |
 | `9` | **Update Firmware** | Mengaktifkan `ArduinoOTA` on-demand (`qris-soundbox.local:3232`) dengan animasi `Waiting Packet...` & **OTA Password** acak 6 digit; saat paket masuk menampilkan loading transfer `0%–100%` lalu restart otomatis |
 
 ---
@@ -246,7 +253,9 @@ Navigasi menu dikelola pada [`src/lcd_control.cpp`](src/lcd_control.cpp) dan dis
 ## Sistem Audio TTS (LittleFS MP3)
 
 Engine audio di [`src/audio_control.cpp`](src/audio_control.cpp) menyusun kalimat pembayaran secara rekursif hingga skala **triliunan** (`uint64_t`) dengan urutan:
-`sukses.mp3` → `<terbilang nominal>` → `rupiah.mp3`
+`notif.mp3` *(chime, opsional)* → `sukses.mp3` → `<terbilang nominal>` → `rupiah.mp3`
+
+File `.mp3` siap pakai (suara neural Bahasa Indonesia **CBR Mono 44.1 kHz 64 kbps** + nada chime `notif.mp3` & `expired.mp3`) tersedia di folder [`audio/`](audio/) untuk langsung diunggah melalui halaman `/audio`.
 
 ### Daftar File Wajib di Root `/` LittleFS
 Pastikan seluruh file berformat **MP3 (CBR, Mono)** dan berukuran > 100 byte:
@@ -258,23 +267,24 @@ Pastikan seluruh file berformat **MP3 (CBR, Mono)** dan berukuran > 100 byte:
 | **Ratusan & Ribuan** | `100.mp3` (*Seratus*), `ratus.mp3`, `1000.mp3` (*Seribu*), `ribu.mp3` |
 | **Skala Besar** | `juta.mp3`, `miliar.mp3`, `triliun.mp3` |
 | **Pembuka & Penutup** | `sukses.mp3` (*Pembayaran berhasil*), `rupiah.mp3` (*Rupiah*) |
+| **Chime & Gagal (Opsional)** | `notif.mp3` (*nada notif sebelum suara manusia*), `expired.mp3` (*Pembayaran gagal, waktu telah habis*) |
 
-> **Contoh:** Nominal `150000` memutar antrean `/sukses.mp3` → `/100.mp3` → `/5.mp3` → `/puluh.mp3` → `/ribu.mp3` → `/rupiah.mp3`.
+> **Contoh:** Nominal `150000` memutar antrean `/notif.mp3` → `/sukses.mp3` → `/100.mp3` → `/5.mp3` → `/puluh.mp3` → `/ribu.mp3` → `/rupiah.mp3`. Selama antrean audio aktif, layar menampilkan popup hasil pembayaran dan baru kembali ke `/qris.jpg` setelah audio selesai.
 
 ---
 
 ## Web Portal Upload Lokal (On-Demand)
 
-Web server berjalan di port `80` **hanya saat pengguna berada di menu Upload Barcode (`ui_state == 6`)**:
+Web server berjalan di port `80` **hanya saat pengguna berada di menu Upload Barcode (`ui_state == 6`)** dan berjalan **100% offline** tanpa ketergantungan CDN eksternal:
 
 | Method & Endpoint | Fungsi |
 |---|---|
 | `GET /` | Halaman upload gambar QR/logo statis (`/qris.jpg`). Browser otomatis melakukan auto-crop margin putih, menjaga quiet-zone `4px`, dan mengekspor JPG `240×320` tanpa blur (`imageSmoothingEnabled = false`) — maks. `5.0 MB` sebelum konversi |
 | `GET /audio` | Halaman manajemen file `.mp3` di LittleFS (upload maks. `1.3 MB` per file) |
 | `GET /api/mp3_list` | Mengembalikan tabel HTML daftar seluruh file `.mp3` dan ukurannya di LittleFS |
-| `POST /upload_jpg` | Menyimpan file gambar yang diunggah ke LittleFS dan memicu redraw ke state `0` |
-| `POST /upload_mp3` | Menyimpan file `.mp3` ke LittleFS dan membunyikan `play_upload_sound()` |
-| `DELETE /delete?file=<nama>` | Menghapus file tertentu dari LittleFS |
+| `POST /upload_jpg` | Menyimpan gambar yang diunggah langsung ke `/qris.jpg` di LittleFS dan memicu redraw ke state `0` |
+| `POST /upload_mp3` | Memvalidasi ekstensi `.mp3`, menyimpan ke LittleFS, dan membunyikan `play_upload_sound()` |
+| `DELETE /delete?file=<nama>` | Menghapus file `.mp3` tertentu dari LittleFS (ekstensi non-`.mp3` ditolak) |
 
 ---
 

@@ -2,8 +2,8 @@
 #include "config.h"
 #include <Arduino.h>
 
-int buzzerMode = 0;  // 0=Idle, 1=Boot, 2=Upload, 3=Keybeep
-int buzzerStep = 0;
+volatile int buzzerMode = 0;  // 0=Idle, 1=Boot, 2=Upload, 3=Keybeep
+volatile int buzzerStep = 0;
 unsigned long prevBuzzerMillis = 0;
 
 void init_buzzer() {

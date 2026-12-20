@@ -104,7 +104,10 @@ void mqttCallback(char* topic, byte* payload, unsigned int length) {
   String eventName = doc["event"] | "";
   bool isQrEvent = (strcmp(topic, MQTT_TOPIC_QR) == 0) || (eventName == "qr");
   bool isPaidEvent = (strcmp(topic, MQTT_TOPIC_PAID) == 0) || (eventName == "paid");
-  bool isExpiredEvent = (strcmp(topic, MQTT_TOPIC_EXPIRED) == 0) || (eventName == "expired");
+  bool isFailedEvent = (eventName == "failed") || (eventName == "cancelled") || (eventName == "canceled");
+  bool isExpiredEvent = (strcmp(topic, MQTT_TOPIC_EXPIRED) == 0) || (eventName == "expired") || isFailedEvent;
+
+  static char last_paid_order[64] = "";
 
   if (isQrEvent) {
     const char* qr_str = doc["qr_string"] | "";
@@ -129,6 +132,10 @@ void mqttCallback(char* topic, byte* payload, unsigned int length) {
       return;
     }
 
+    if (order_id[0] != '\0' && strcmp(order_id, last_paid_order) != 0) {
+      last_paid_order[0] = '\0';
+    }
+
     Serial.printf("[MQTT] QR dinamis diterima (order=%s, nominal=%llu)\n",
                   order_id, (unsigned long long)nominal);
     set_dynamic_qr(qr_str, nominal, order_id, exp_epoch);
@@ -140,9 +147,31 @@ void mqttCallback(char* topic, byte* payload, unsigned int length) {
       nominal = doc["total_pay"].as<uint64_t>();
     }
 
+    uint64_t active_amt = 0;
+    char order_buf[64] = "";
+    get_active_qr_info(&active_amt, order_buf, sizeof(order_buf));
+    if (nominal == 0) nominal = active_amt;
+
+    const char* msg_order = doc["order_id"] | "";
+    if (msg_order[0] != '\0') {
+      strncpy(order_buf, msg_order, sizeof(order_buf) - 1);
+      order_buf[sizeof(order_buf) - 1] = '\0';
+    }
+
+    if (order_buf[0] != '\0' && strcmp(order_buf, last_paid_order) == 0) {
+      Serial.printf("[MQTT] Event paid duplikat untuk order %s diabaikan.\n", order_buf);
+      return;
+    }
+    if (order_buf[0] != '\0') {
+      strncpy(last_paid_order, order_buf, sizeof(last_paid_order) - 1);
+      last_paid_order[sizeof(last_paid_order) - 1] = '\0';
+    }
+
+    const char* reason = doc["reason"] | "";
+    if (reason[0] == '\0') reason = doc["message"] | "";
+    if (reason[0] == '\0') reason = "Pembayaran Diterima";
+
     clear_dynamic_qr();
-    ui_state = 0;
-    force_redraw = true;
 
     if (nominal > 0) {
       Serial.printf("[MQTT] Pembayaran diterima, nominal: %llu -> Memicu audio\n",
@@ -151,11 +180,46 @@ void mqttCallback(char* topic, byte* payload, unsigned int length) {
     } else {
       Serial.println("[MQTT] Event paid diterima tetapi nominal 0.");
     }
+    show_payment_result(true, nominal, reason, order_buf);
   } else if (isExpiredEvent) {
-    Serial.println("[MQTT] QR dinamis kedaluwarsa (event expired), kembali ke tampilan idle.");
+    uint64_t active_amt = 0;
+    char active_order[64] = "";
+    bool has_active_qr = get_active_qr_info(&active_amt, active_order, sizeof(active_order));
+    if (!has_active_qr) {
+      Serial.println("[MQTT] Event expired/gagal diabaikan karena tidak ada QR aktif.");
+      return;
+    }
+
+    const char* msg_order = doc["order_id"] | "";
+    if (msg_order[0] != '\0' && active_order[0] != '\0' && strcmp(msg_order, active_order) != 0) {
+      Serial.printf("[MQTT] Event expired/gagal untuk order lain (%s != %s), diabaikan.\n", msg_order, active_order);
+      return;
+    }
+
+    uint64_t nominal = 0;
+    if (!doc["amount"].isNull()) {
+      nominal = doc["amount"].as<uint64_t>();
+    } else if (!doc["total_pay"].isNull()) {
+      nominal = doc["total_pay"].as<uint64_t>();
+    }
+    if (nominal == 0) nominal = active_amt;
+
+    char order_buf[64] = "";
+    strncpy(order_buf, (msg_order[0] != '\0') ? msg_order : active_order, sizeof(order_buf) - 1);
+    order_buf[sizeof(order_buf) - 1] = '\0';
+
+    const char* reason = doc["reason"] | "";
+    if (reason[0] == '\0') reason = doc["message"] | "";
+    if (reason[0] == '\0') {
+      if (eventName == "failed") reason = "Transaksi Gagal";
+      else if (eventName == "cancelled" || eventName == "canceled") reason = "Transaksi Dibatalkan";
+      else reason = "Waktu QR Habis";
+    }
+
+    Serial.printf("[MQTT] Pembayaran tidak berhasil (%s), menampilkan popup gagal.\n", reason);
     clear_dynamic_qr();
-    ui_state = 0;
-    force_redraw = true;
+    play_payment_failed();
+    show_payment_result(false, nominal, reason, order_buf);
   } else {
     Serial.println("[MQTT] Topik/event diabaikan.");
   }
